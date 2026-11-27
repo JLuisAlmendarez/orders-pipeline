@@ -1,0 +1,24 @@
+# Reglas de estilo para el SQL de dbt.
+# Usa el templater jinja (no se conecta a Spark), así funciona igual en tu máquina y en CI.
+[sqlfluff]
+dialect = sparksql
+templater = jinja
+max_line_length = 120
+# Reglas que no aplican bien a este proyecto:
+#   AM04: pide listar columnas en vez de SELECT * (lo usamos a propósito en CTEs intermedias)
+#   ST06: pide un orden fijo de columnas en el SELECT
+#   RF03: confunde los campos de un struct (o.order_id, del JSON abierto con from_json) con columnas de una tabla "o"
+#   RF06: pide quitar los acentos graves de `partition` y `offset`; en Spark son palabras reservadas y se dejan
+exclude_rules = AM04, ST06, RF03, RF06
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+
+[sqlfluff:indentation]
+tab_space_size = 4
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower

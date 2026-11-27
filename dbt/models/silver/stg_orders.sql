@@ -12,11 +12,15 @@
 
 with nuevos as (
 
-    select *
-    from {{ source('bronze', 'orders_raw') }}
+    select b.*
+    from {{ source('bronze', 'orders_raw') }} as b
     {% if is_incremental() %}
-    -- En corridas incrementales, solo lo que llegó después de la última carga a silver.
-    where ingested_at > (select coalesce(max(ingested_at), timestamp'1900-01-01') from {{ this }})
+        -- En corridas incrementales, solo lo que llegó después de la última carga a silver.
+        where
+            b.ingested_at > (
+                select coalesce(max(s.ingested_at), timestamp '1900-01-01')
+                from {{ this }} as s
+            )
     {% endif %}
 
 ),
@@ -62,15 +66,17 @@ validos as (
     -- Fuera: mensajes que no se pudieron leer y montos negativos o en cero.
     select *
     from tipados
-    where order_id is not null
-      and amount > 0
+    where
+        order_id is not null
+        and amount > 0
 
 ),
 
 sin_duplicados as (
 
     -- Si el mismo order_id llegó más de una vez, se queda el primero que llegó.
-    select *,
+    select
+        *,
         row_number() over (
             partition by order_id
             order by kafka_timestamp, kafka_partition, kafka_offset

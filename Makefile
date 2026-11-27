@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats buckets
+.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -45,7 +45,9 @@ beeline:
 	docker compose exec spark-thrift /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000
 
 ## Fase 4: crea el entorno de Python con dbt (una sola vez)
+## Usa uv para fijar Python 3.13: dbt 1.11 todavía no funciona con Python 3.14.
 dbt-install:
+	rm -rf .venv
 	uv venv --python 3.13 .venv
 	uv pip install --python .venv -r dbt/requirements.txt
 
@@ -60,3 +62,7 @@ dbt-build:
 ## Fase 4: revisa qué tan reciente es bronze (freshness)
 dbt-freshness:
 	cd dbt && DBT_PROFILES_DIR=. ../.venv/bin/dbt source freshness
+
+## Fase 4: revisa el estilo del SQL con sqlfluff (lo mismo que corre el CI)
+dbt-lint:
+	.venv/bin/sqlfluff lint dbt/models dbt/tests

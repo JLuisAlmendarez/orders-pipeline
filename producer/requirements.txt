@@ -1,0 +1,2 @@
+confluent-kafka==2.16.2
+Faker==40.63.0

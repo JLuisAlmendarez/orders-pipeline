@@ -127,6 +127,20 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
+    # ---------- Fase 2: productor de pedidos falsos ----------
+  producer:
+    build: ./producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      TOPIC: orders
+      EVENTS_PER_SECOND: "2"
+      BAD_DATA_RATE: "0.03"
+    mem_limit: 256m
+    restart: unless-stopped
+
 volumes:
   pg_data:
   sw_data:

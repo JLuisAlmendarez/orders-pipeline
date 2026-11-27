@@ -114,6 +114,21 @@ services:
     mem_limit: 1g
     restart: unless-stopped
 
+  # Tarea de un solo uso: crea el topic "orders" si no existe (3 particiones, 1 réplica).
+  # Con --if-not-exists se puede correr las veces que sea sin error.
+  create-topics:
+    image: apache/kafka:4.1.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 \
+          --create --if-not-exists --topic orders --partitions 3 --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic orders
+    restart: "no"
+
   # ---------- Interfaz web para ver topics, mensajes y consumer groups ----------
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.0
@@ -133,8 +148,9 @@ services:
   producer:
     build: ./producer
     depends_on:
-      kafka:
-        condition: service_healthy
+      # Arranca solo cuando el topic ya existe.
+      create-topics:
+        condition: service_completed_successfully
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       TOPIC: orders
@@ -158,7 +174,6 @@ services:
     volumes: &spark-volumes
       - ./spark/conf:/opt/spark/conf:ro
       - ./spark/jobs:/opt/spark/jobs:ro
-      - spark_ivy:/opt/spark/ivy
     ports:
       - "127.0.0.1:9090:8080"   # interfaz del master
       - "127.0.0.1:4040:4040"   # interfaz del job mientras corre (el driver vive aquí)
@@ -204,10 +219,6 @@ services:
       - --conf
       - spark.cores.max=1
       - --conf
-      - spark.driver.extraClassPath=/opt/spark/ivy/jars/*
-      - --conf
-      - spark.executor.extraClassPath=/opt/spark/ivy/jars/*
-      - --conf
       - spark.sql.warehouse.dir=s3a://lake/warehouse
       - --conf
       - spark.hadoop.javax.jdo.option.ConnectionURL=jdbc:derby:;databaseName=/opt/spark/metastore/metastore_db;create=true
@@ -216,7 +227,6 @@ services:
     volumes:
       - ./spark/conf:/opt/spark/conf:ro
       - ./spark/sql:/opt/spark/sql:ro
-      - spark_ivy:/opt/spark/ivy
       - spark_metastore:/opt/spark/metastore
     ports:
       - "127.0.0.1:10000:10000"   # conexión JDBC/Thrift
@@ -225,7 +235,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  spark_ivy:
   spark_metastore:
   pg_data:
   sw_data:

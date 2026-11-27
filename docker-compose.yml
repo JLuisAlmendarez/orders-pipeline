@@ -47,10 +47,12 @@ services:
           ]
         }
         EOF
-        exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 \
+        exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=0 \
           -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
     ports:
       - "127.0.0.1:8333:8333"   # API S3
+      - "127.0.0.1:8888:8888"   # Filer: explorador de archivos en el navegador
+      - "127.0.0.1:9333:9333"   # Master: estado del almacenamiento
     volumes:
       - sw_data:/data
     mem_limit: 512m
@@ -127,7 +129,7 @@ services:
     mem_limit: 512m
     restart: unless-stopped
 
-    # ---------- Fase 2: productor de pedidos falsos ----------
+  # ---------- Fase 2: productor de pedidos falsos ----------
   producer:
     build: ./producer
     depends_on:
@@ -141,7 +143,90 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  # ---------- Fase 3: clúster de Spark (un master y un worker) ----------
+  spark-master:
+    build: ./spark
+    image: orders-pipeline/spark:3.5.9
+    hostname: spark-master   # los executors se conectan de regreso al driver por este nombre
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+      --host spark-master --port 7077 --webui-port 8080
+    environment: &spark-env
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      KAFKA_BOOTSTRAP: kafka:9092
+    volumes: &spark-volumes
+      - ./spark/conf:/opt/spark/conf:ro
+      - ./spark/jobs:/opt/spark/jobs:ro
+      - spark_ivy:/opt/spark/ivy
+    ports:
+      - "127.0.0.1:9090:8080"   # interfaz del master
+      - "127.0.0.1:4040:4040"   # interfaz del job mientras corre (el driver vive aquí)
+    # 0.5 GB del master + 0.5 GB del driver que corre aquí con spark-submit
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  spark-worker:
+    # Usa la imagen que construye spark-master; no la construye ni la descarga por su cuenta.
+    image: orders-pipeline/spark:3.5.9
+    pull_policy: never
+    hostname: spark-worker
+    depends_on:
+      - spark-master
+    command: >
+      /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker
+      spark://spark-master:7077 --cores 2 --memory 3g --webui-port 8081
+    environment: *spark-env
+    volumes: *spark-volumes
+    ports:
+      - "127.0.0.1:9091:8081"   # interfaz del worker
+    mem_limit: 4g
+    restart: unless-stopped
+
+  # Thrift Server: Spark como servidor SQL siempre encendido (puerto 10000).
+  # dbt, beeline y Metabase se conectan aquí. Guarda el catálogo de tablas en un metastore Derby.
+  spark-thrift:
+    image: orders-pipeline/spark:3.5.9
+    pull_policy: never
+    hostname: spark-thrift
+    depends_on:
+      - spark-master
+      - spark-worker
+    # En forma de lista: el ";" de la URL de Derby rompería la versión en una sola cadena.
+    command:
+      - /opt/spark/bin/spark-submit
+      - --class
+      - org.apache.spark.sql.hive.thriftserver.HiveThriftServer2
+      - --name
+      - thrift-server
+      - --driver-memory
+      - 1g
+      - --conf
+      - spark.cores.max=1
+      - --conf
+      - spark.driver.extraClassPath=/opt/spark/ivy/jars/*
+      - --conf
+      - spark.executor.extraClassPath=/opt/spark/ivy/jars/*
+      - --conf
+      - spark.sql.warehouse.dir=s3a://lake/warehouse
+      - --conf
+      - spark.hadoop.javax.jdo.option.ConnectionURL=jdbc:derby:;databaseName=/opt/spark/metastore/metastore_db;create=true
+      - spark-internal
+    environment: *spark-env
+    volumes:
+      - ./spark/conf:/opt/spark/conf:ro
+      - ./spark/sql:/opt/spark/sql:ro
+      - spark_ivy:/opt/spark/ivy
+      - spark_metastore:/opt/spark/metastore
+    ports:
+      - "127.0.0.1:10000:10000"   # conexión JDBC/Thrift
+      - "127.0.0.1:4041:4040"     # interfaz de la aplicación (siempre disponible)
+    mem_limit: 2g
+    restart: unless-stopped
+
 volumes:
+  spark_ivy:
+  spark_metastore:
   pg_data:
   sw_data:
   kafka_data:

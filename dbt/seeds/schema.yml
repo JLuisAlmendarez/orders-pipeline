@@ -1,0 +1,15 @@
+version: 2
+
+seeds:
+  - name: products
+    description: Catálogo fijo de productos (el mismo que usa el productor).
+    config:
+      column_types:
+        product_id: string
+        product: string
+        unit_price: decimal(12,2)
+    columns:
+      - name: product_id
+        data_tests:
+          - not_null
+          - unique

@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: stg_orders
+    description: Pedidos limpios y sin duplicados, uno por order_id.
+    columns:
+      - name: order_id
+        data_tests:
+          - not_null
+          - unique
+      - name: customer_id
+        data_tests:
+          - not_null
+      - name: amount
+        data_tests:
+          - not_null
+      - name: city
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["CDMX", "Guadalajara", "Monterrey", "Puebla", "Querétaro", "Mérida"]
+      - name: product_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id

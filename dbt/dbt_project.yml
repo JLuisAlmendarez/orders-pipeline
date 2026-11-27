@@ -1,0 +1,25 @@
+name: orders_pipeline
+version: "1.0.0"
+profile: orders_pipeline
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  orders_pipeline:
+    # Todas las tablas que construye dbt se guardan como tablas Delta.
+    +file_format: delta
+    silver:
+      +schema: silver
+    gold:
+      +schema: gold
+      +materialized: table
+
+seeds:
+  orders_pipeline:
+    +schema: ref
+    +file_format: delta

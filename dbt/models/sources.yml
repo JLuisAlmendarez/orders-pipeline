@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: Datos crudos tal como los escribe ingest_bronze.py desde Kafka.
+    schema: bronze
+    tables:
+      - name: orders_raw
+        description: Un mensaje de Kafka por fila; el pedido viene completo en raw_json.
+        loaded_at_field: ingested_at
+        freshness:
+          warn_after: {count: 2, period: hour}
+          error_after: {count: 6, period: hour}

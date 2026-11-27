@@ -1,0 +1,28 @@
+version: 2
+
+models:
+  - name: dim_products
+    description: Un producto por fila, con su precio unitario.
+    columns:
+      - name: product_id
+        data_tests:
+          - not_null
+          - unique
+
+  - name: fct_sales_daily
+    description: Pedidos, unidades, ingresos y clientes por día.
+    columns:
+      - name: sale_date
+        data_tests:
+          - not_null
+          - unique
+
+  - name: fct_sales_by_city
+    description: Pedidos e ingresos por día y ciudad.
+    columns:
+      - name: sale_date
+        data_tests:
+          - not_null
+      - name: city
+        data_tests:
+          - not_null

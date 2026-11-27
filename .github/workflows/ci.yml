@@ -1,5 +1,5 @@
-# CI de la Fase 1: Trivy sobre el repo y sobre las imágenes del docker-compose,
-# más una validación del docker-compose.yml.
+# CI: Trivy sobre el repo y sobre las imágenes del docker-compose,
+# validación del docker-compose.yml y revisión del proyecto dbt.
 # Todas las actions van fijadas a un commit SHA, nunca a un tag (ver CVE-2026-33634).
 
 name: ci
@@ -70,3 +70,31 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+
+  # Revisa el proyecto dbt sin conectarse a Spark (en CI no hay Thrift Server):
+  #   dbt parse: que los modelos, refs, sources, tests y YAML sean válidos.
+  #   sqlfluff:  estilo y errores comunes del SQL, según las reglas de .sqlfluff.
+  dbt-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Instalar dbt y sqlfluff
+        run: pip install -r dbt/requirements.txt
+
+      - name: dbt parse
+        working-directory: dbt
+        env:
+          DBT_PROFILES_DIR: .
+        run: dbt parse
+
+      - name: sqlfluff lint
+        run: sqlfluff lint dbt/models dbt/tests

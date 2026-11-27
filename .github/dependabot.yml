@@ -1,0 +1,8 @@
+# Dependabot abre un pull request cuando sale una versión nueva de una action,
+# y actualiza el commit SHA fijado en ci.yml por ti.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

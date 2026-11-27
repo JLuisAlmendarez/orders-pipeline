@@ -1,0 +1,133 @@
+# Fase 1 · Base: Postgres, SeaweedFS (S3), Kafka y Kafka UI.
+# Los servicios de Spark, Airflow, dbt y Metabase se agregan en las fases siguientes.
+# Todos los puertos se publican solo en 127.0.0.1 para no exponer nada a tu red.
+
+name: orders-pipeline
+
+services:
+
+  # ---------- Base de metadatos de Airflow (se usa en la Fase 5) ----------
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: airflow
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # ---------- Almacenamiento compatible con S3 para el bucket "lake" ----------
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.22
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    entrypoint: ["/bin/sh", "-c"]
+    # Escribe las credenciales de S3 desde el .env y arranca master, volume, filer y gateway S3.
+    # $$ hace que la variable se lea dentro del contenedor y no en tu terminal.
+    command:
+      - |
+        cat > /etc/seaweedfs/s3.json <<EOF
+        {
+          "identities": [
+            {
+              "name": "pipeline",
+              "credentials": [
+                { "accessKey": "$$S3_ACCESS_KEY", "secretKey": "$$S3_SECRET_KEY" }
+              ],
+              "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+            }
+          ]
+        }
+        EOF
+        exec weed server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 \
+          -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "127.0.0.1:8333:8333"   # API S3
+    volumes:
+      - sw_data:/data
+    mem_limit: 512m
+    restart: unless-stopped
+
+  # Tarea de un solo uso: espera a SeaweedFS y crea el bucket "lake" si no existe.
+  create-bucket:
+    image: chrislusf/seaweedfs:4.22
+    depends_on:
+      - seaweedfs
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 > /tmp/buckets 2>&1; do
+          echo "Esperando a SeaweedFS..."; sleep 3
+        done
+        if grep -q "lake" /tmp/buckets; then
+          echo "El bucket lake ya existe"
+        else
+          echo "s3.bucket.create -name lake" | weed shell -master=seaweedfs:9333
+          echo "Bucket lake creado"
+        fi
+    restart: "no"
+
+  # ---------- Kafka en modo KRaft: un solo nodo que es broker y controller ----------
+  kafka:
+    image: apache/kafka:4.1.2
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # INTERNAL: para los otros contenedores. EXTERNAL: para tu máquina (localhost:9094).
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # Con un solo broker, los topics internos no pueden tener réplicas.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      # Los topics se crean a mano (Fase 2), así aprendes a hacerlo.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:9094:9094"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    mem_limit: 1g
+    restart: unless-stopped
+
+  # ---------- Interfaz web para ver topics, mensajes y consumer groups ----------
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      JAVA_OPTS: "-Xmx256m"
+    ports:
+      - "127.0.0.1:8082:8080"
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  sw_data:
+  kafka_data:

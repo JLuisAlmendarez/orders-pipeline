@@ -1,0 +1,72 @@
+# CI de la Fase 1: Trivy sobre el repo y sobre las imágenes del docker-compose,
+# más una validación del docker-compose.yml.
+# Todas las actions van fijadas a un commit SHA, nunca a un tag (ver CVE-2026-33634).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+
+  # Dependencias vulnerables, secretos filtrados y malas configuraciones en el código del repo.
+  # Falla si encuentra algo HIGH o CRITICAL que ya tenga arreglo.
+  trivy-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trivy sobre el repo
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  # Vulnerabilidades de las imágenes de terceros que usa el docker-compose.
+  # Solo reporta (no falla), porque no puedes parchear imágenes ajenas;
+  # te sirve para decidir cuándo subir de versión.
+  trivy-images:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - postgres:16
+          - chrislusf/seaweedfs:4.22
+          - apache/kafka:4.1.2
+          - kafbat/kafka-ui:v1.5.0
+    steps:
+      - name: Trivy sobre ${{ matrix.image }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
+  # Revisa que el docker-compose.yml sea válido con las variables de ejemplo.
+  compose-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validar docker-compose.yml
+        run: |
+          cp .env.example .env
+          docker compose config --quiet

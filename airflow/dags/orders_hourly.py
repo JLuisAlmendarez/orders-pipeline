@@ -7,7 +7,8 @@
 2. dbt_source_freshness: confirma que bronze recibió datos recientes.
 3. dbt_build: construye silver y gold y corre los tests.
 
-Si una tarea falla, las siguientes no corren y el DAG queda en rojo.
+Si una tarea falla, las siguientes no corren, el DAG queda en rojo y llega un aviso a Discord
+(on_failure_callback, ver airflow/plugins/pipeline_alerts.py).
 """
 
 from datetime import datetime, timedelta
@@ -15,6 +16,7 @@ from datetime import datetime, timedelta
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import dag
+from pipeline_alerts import notify_failure  # vive en airflow/plugins/, que está en el sys.path
 
 DBT = "cd /opt/airflow/dbt && dbt"
 
@@ -25,7 +27,13 @@ DBT = "cd /opt/airflow/dbt && dbt"
     start_date=datetime(2026, 11, 1),
     catchup=False,       # no intenta recuperar las horas en que todo estuvo apagado
     max_active_runs=1,   # nunca dos corridas a la vez (Delta: un solo escritor por tabla)
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=5)},
+    default_args={
+        "retries": 1,
+        "retry_delay": timedelta(minutes=5),
+        # En default_args se aplica a CADA tarea: el aviso dice cuál falló.
+        # Solo se dispara en el último intento; el primer fallo cuenta como reintento.
+        "on_failure_callback": notify_failure,
+    },
     tags=["pipeline"],
 )
 def orders_hourly():

@@ -99,3 +99,97 @@ jobs:
 
       - name: sqlfluff lint
         run: sqlfluff lint dbt/models dbt/tests
+
+  # Prueba de humo: levanta el camino real de los datos en el runner y confirma que llegan a gold.
+  #   producer -> Kafka -> Spark (ingest_bronze) -> bronze -> dbt build (silver, gold y tests)
+  # Airflow, Metabase y Postgres se quedan fuera: no hacen falta para probar que los datos fluyen.
+  # Corre solo si las revisiones baratas pasaron, para no gastar 10 minutos en un error de YAML.
+  smoke-test:
+    needs: [compose-check, dbt-checks]
+    runs-on: ubuntu-latest   # repo público: 4 vCPU y 16 GB, cabe el stack sin Airflow
+    timeout-minutes: 30
+    steps:
+      - name: Descargar el repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Instalar dbt
+        run: pip install -r dbt/requirements.txt
+
+      # El .env de ejemplo trae un KAFKA_CLUSTER_ID de mentira que Kafka rechaza; se genera uno real.
+      # El resto de los valores de ejemplo sirven: este entorno vive unos minutos y se destruye.
+      - name: Preparar el .env
+        run: |
+          cp .env.example .env
+          cluster_id=$(docker run --rm apache/kafka:4.1.2 /opt/kafka/bin/kafka-storage.sh random-uuid)
+          sed -i "s/^KAFKA_CLUSTER_ID=.*/KAFKA_CLUSTER_ID=${cluster_id}/" .env
+
+      - name: Construir las imágenes propias
+        run: docker compose build spark-master producer
+
+      - name: Levantar el camino de los datos
+        run: >
+          docker compose up -d
+          seaweedfs create-bucket kafka create-topics producer
+          spark-master spark-worker spark-thrift
+
+      # Espera activa con límite de tiempo: nunca un "sleep 60" a ciegas,
+      # que es lento cuando todo está listo y se queda corto cuando el runner va lento.
+      - name: Esperar el bucket y 100 pedidos en Kafka
+        run: |
+          for i in $(seq 1 60); do
+            bucket=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(docker compose ps -aq create-bucket)")
+            pedidos=$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh \
+                        --bootstrap-server localhost:9092 --topic orders 2>/dev/null \
+                      | awk -F: '{s += $3} END {print s + 0}')
+            echo "intento $i: bucket=[$bucket] pedidos=$pedidos"
+            if [ "$bucket" = "exited 0" ] && [ "$pedidos" -ge 100 ]; then exit 0; fi
+            sleep 5
+          done
+          echo "::error::En 5 minutos no se creó el bucket o no llegaron 100 pedidos a Kafka"
+          exit 1
+
+      - name: Ingesta Kafka -> bronze
+        run: docker compose exec -T spark-master /opt/spark/bin/spark-submit /opt/spark/jobs/ingest_bronze.py
+
+      - name: Esperar al Thrift Server
+        run: |
+          for i in $(seq 1 60); do
+            if (echo > /dev/tcp/127.0.0.1/10000) 2>/dev/null; then echo "Thrift Server listo"; exit 0; fi
+            echo "intento $i: el puerto 10000 aún no responde"
+            sleep 5
+          done
+          echo "::error::El Thrift Server no abrió el puerto 10000 en 5 minutos"
+          exit 1
+
+      - name: Registrar bronze en el catálogo
+        run: docker compose exec -T spark-thrift /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000 -f /opt/spark/sql/register_tables.sql
+
+      # dbt corre en el runner y llega al Thrift Server por el puerto publicado (localhost:10000).
+      # build = seeds + modelos + tests, en orden; assert_gold_not_empty falla si gold quedó vacío.
+      - name: dbt build
+        working-directory: dbt
+        env:
+          DBT_PROFILES_DIR: .
+        run: dbt build
+
+      - name: dbt source freshness
+        working-directory: dbt
+        env:
+          DBT_PROFILES_DIR: .
+        run: dbt source freshness
+
+      # Solo si algo falló: los últimos logs de cada servicio, para depurar sin repetir la corrida.
+      - name: Logs de los servicios
+        if: failure()
+        run: docker compose logs --no-color --tail=150
+
+      - name: Apagar y borrar todo
+        if: always()
+        run: docker compose down -v

@@ -25,3 +25,5 @@ COPY dbt/requirements.txt /tmp/dbt-requirements.txt
 RUN python -m venv /home/airflow/dbt-venv \
     && /home/airflow/dbt-venv/bin/pip install --no-cache-dir -r /tmp/dbt-requirements.txt
 ENV PATH="${PATH}:/home/airflow/dbt-venv/bin"
+
+USER airflow

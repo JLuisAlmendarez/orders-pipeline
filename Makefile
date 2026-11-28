@@ -6,7 +6,7 @@ up:
 
 ## Detiene los servicios sin borrar datos
 down:
-	docker compose down
+	docker compose --profile bi --profile ui down
 
 ## Detiene todo y BORRA los volúmenes (Kafka, Postgres, SeaweedFS): empiezas de cero
 reset:
@@ -73,4 +73,4 @@ bi-up:
 
 ## Fase 6: detiene Metabase sin borrar sus dashboards (viven en Postgres)
 bi-down:
-	docker compose --profile bi stop metabase
+	docker compose --profile bi rm -sf metabase metabase-db-init

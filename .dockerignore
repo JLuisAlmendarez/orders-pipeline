@@ -1,0 +1,10 @@
+# Lo que Docker no necesita copiar al construir imágenes desde la raíz del repo.
+.git
+.venv
+.env
+airflow/logs
+dbt/target
+dbt/target-airflow
+dbt/logs
+dbt/logs-airflow
+**/__pycache__

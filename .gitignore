@@ -9,11 +9,14 @@ __pycache__/
 # dbt
 dbt/target/
 dbt/logs/
+dbt/target-airflow/
+dbt/logs-airflow/
 dbt/dbt_packages/
 dbt/.user.yml
 
 # Airflow
 airflow/logs/
+airflow/config/airflow.cfg
 
 # Sistema y editores
 .DS_Store

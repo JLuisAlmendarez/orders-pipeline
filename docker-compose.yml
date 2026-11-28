@@ -4,6 +4,50 @@
 
 name: orders-pipeline
 
+# ---------- Configuración común de Airflow (Fase 5) ----------
+# Basado en el docker-compose oficial de Airflow 3.4.0, adaptado a LocalExecutor:
+# el scheduler ejecuta las tareas él mismo, sin Redis ni workers de Celery.
+x-airflow-common: &airflow-common
+  # Imagen propia (airflow/Dockerfile) con dbt. Solo airflow-init la construye;
+  # los demás servicios usan la misma imagen sin construirla ni descargarla.
+  image: orders-pipeline/airflow:3.4.0
+  pull_policy: never
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${POSTGRES_PASSWORD}@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__API_AUTH__JWT_ISSUER: orders-pipeline
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW_CONFIG: /opt/airflow/config/airflow.cfg
+    # dbt: se conecta al Thrift Server por su nombre en la red de Docker.
+    DBT_SPARK_HOST: spark-thrift
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    # Carpetas propias para no pisar el target/ y logs/ de cuando corres dbt en tu máquina.
+    DBT_TARGET_PATH: target-airflow
+    DBT_LOG_PATH: logs-airflow
+    # Spark: conexión spark_default al master, y las mismas llaves de S3 que usa el clúster.
+    AIRFLOW_CONN_SPARK_DEFAULT: spark://spark-master:7077
+    AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+    AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+    KAFKA_BOOTSTRAP: kafka:9092
+  volumes:
+    - ./dbt:/opt/airflow/dbt
+    - ./spark/conf:/opt/spark/conf:ro
+    - ./spark/jobs:/opt/spark/jobs:ro
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./airflow/config:/opt/airflow/config
+    - ./airflow/plugins:/opt/airflow/plugins
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
 services:
 
   # ---------- Base de metadatos de Airflow (se usa en la Fase 5) ----------
@@ -132,6 +176,9 @@ services:
   # ---------- Interfaz web para ver topics, mensajes y consumer groups ----------
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.0
+    # Perfil "ui": no arranca con "docker compose up". Levántalo con:
+    #   docker compose --profile ui up -d kafka-ui
+    profiles: ["ui"]
     depends_on:
       kafka:
         condition: service_healthy
@@ -232,6 +279,89 @@ services:
       - "127.0.0.1:10000:10000"   # conexión JDBC/Thrift
       - "127.0.0.1:4041:4040"     # interfaz de la aplicación (siempre disponible)
     mem_limit: 2g
+    restart: unless-stopped
+
+  # ---------- Fase 5: Airflow ----------
+  # Tarea de un solo uso: crea las tablas de Airflow en Postgres y el usuario administrador.
+  airflow-init:
+    <<: *airflow-common
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+      # La imagen de Airflow copia Java y Spark de la imagen de Spark del proyecto.
+      # Con esto, Compose construye primero spark-master y luego Airflow.
+      additional_contexts:
+        spark: service:spark-master
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/{logs,dags,plugins,config}
+        /entrypoint airflow version
+        /entrypoint airflow config list > /dev/null
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,plugins,config}
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    user: "0:0"
+    restart: "no"
+
+  # Interfaz web y API (incluye la API que usan las tareas para reportar su estado).
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 1g
+    restart: unless-stopped
+
+  # Decide qué tareas toca correr y, con LocalExecutor, también las ejecuta.
+  # El driver de la ingesta vive aquí: los executors del worker se conectan de regreso por este nombre.
+  airflow-scheduler:
+    <<: *airflow-common
+    hostname: airflow-scheduler
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 2g   # scheduler + driver de Spark (512 MB) + dbt
+    restart: unless-stopped
+
+  # Lee los archivos de dags/ y los registra en la base de datos.
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    mem_limit: 768m
     restart: unless-stopped
 
 volumes:

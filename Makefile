@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint
+.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -66,3 +66,11 @@ dbt-freshness:
 ## Fase 4: revisa el estilo del SQL con sqlfluff (lo mismo que corre el CI)
 dbt-lint:
 	.venv/bin/sqlfluff lint dbt/models dbt/tests
+
+## Fase 6: levanta Metabase (perfil bi) en http://127.0.0.1:3000
+bi-up:
+	docker compose --profile bi up -d
+
+## Fase 6: detiene Metabase sin borrar sus dashboards (viven en Postgres)
+bi-down:
+	docker compose --profile bi stop metabase

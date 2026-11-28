@@ -366,6 +366,75 @@ services:
     mem_limit: 768m
     restart: unless-stopped
 
+  # ---------- Fase 6: Metabase (perfil "bi") ----------
+  # Ninguno de los dos arranca con "docker compose up". Levántalos con:
+  #   make bi-up      (o: docker compose --profile bi up -d)
+
+  # Tarea de un solo uso: crea el usuario y la base "metabase" en el Postgres que ya existe.
+  # Los scripts de /docker-entrypoint-initdb.d solo corren cuando el volumen está vacío,
+  # y pg_data ya tiene datos de Airflow; por eso se hace con psql y de forma idempotente.
+  metabase-db-init:
+    image: postgres:16
+    profiles: ["bi"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: airflow
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      MB_DB_PASSWORD: ${MB_DB_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    # \gexec ejecuta como SQL el texto que devuelve cada SELECT; con WHERE NOT EXISTS
+    # el SELECT no devuelve nada si ya existe, así que correrlo dos veces no rompe nada.
+    # format(... %L) pone la contraseña entre comillas de forma segura.
+    command:
+      - |
+        psql -v ON_ERROR_STOP=1 -v mbpass="$$MB_DB_PASSWORD" -d airflow <<'SQL'
+        SELECT format('CREATE ROLE metabase LOGIN PASSWORD %L', :'mbpass')
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'metabase')\gexec
+        SELECT 'CREATE DATABASE metabase OWNER metabase'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'metabase')\gexec
+        SQL
+        echo "Base de datos de Metabase lista"
+    restart: "no"
+
+  metabase:
+    # 64 es la versión LTS (soporte hasta diciembre de 2027). Versión exacta, nunca latest.
+    image: metabase/metabase:v0.64.9.1
+    profiles: ["bi"]
+    depends_on:
+      metabase-db-init:
+        condition: service_completed_successfully
+      spark-thrift:
+        condition: service_started
+    environment:
+      # Base de la aplicación: usuarios, preguntas y dashboards. En Postgres y no en el H2
+      # que trae por defecto (un archivo que se corrompe fácil y no se puede respaldar en caliente).
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: 5432
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: metabase
+      MB_DB_PASS: ${MB_DB_PASSWORD}
+      JAVA_TIMEZONE: America/Mexico_City
+      # La JVM usa a lo mucho 1 GB de heap; el resto del límite queda para memoria fuera del heap.
+      JAVA_OPTS: "-Xmx1g"
+      MB_ANON_TRACKING_ENABLED: "false"
+      # Apaga TODAS las funciones de AI: Metabot, generación de SQL, servidor MCP,
+      # Agent API y chat embebido. Usamos Metabase como BI clásico.
+      MB_AI_FEATURES_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s   # la primera vez crea sus tablas en Postgres y tarda
+    mem_limit: 1536m
+    restart: unless-stopped
+
 volumes:
   spark_metastore:
   pg_data:

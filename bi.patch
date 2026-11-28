@@ -1,0 +1,128 @@
+diff --git a/.env.example b/.env.example
+index f95256c..4244b73 100644
+--- a/.env.example
++++ b/.env.example
+@@ -27,3 +27,9 @@ AIRFLOW_JWT_SECRET=pega-aqui-el-secreto
+ #   Ajustes del canal > Integraciones > Webhooks > Nuevo webhook > Copiar URL
+ # Déjalo vacío si no quieres avisos.
+ ALERT_WEBHOOK_URL=
++
++# ---------- Metabase (Fase 6) ----------
++# Contraseña del usuario "metabase" en Postgres (su base de aplicación). Genera una con:
++#   openssl rand -hex 16
++# Ojo: metabase-db-init solo crea el usuario si no existe; cambiarla después no la actualiza.
++MB_DB_PASSWORD=cambia-esta-contrasena
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index c9870c0..f9dff72 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -47,6 +47,7 @@ jobs:
+           - chrislusf/seaweedfs:4.22
+           - apache/kafka:4.1.2
+           - kafbat/kafka-ui:v1.5.0
++          - metabase/metabase:v0.64.9.1
+     steps:
+       - name: Trivy sobre ${{ matrix.image }}
+         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+diff --git a/Makefile b/Makefile
+index 6026a50..bcf58a4 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,4 +1,4 @@
+-.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint
++.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down
+ 
+ ## Levanta todos los servicios en segundo plano
+ up:
+@@ -66,3 +66,11 @@ dbt-freshness:
+ ## Fase 4: revisa el estilo del SQL con sqlfluff (lo mismo que corre el CI)
+ dbt-lint:
+ 	.venv/bin/sqlfluff lint dbt/models dbt/tests
++
++## Fase 6: levanta Metabase (perfil bi) en http://127.0.0.1:3000
++bi-up:
++	docker compose --profile bi up -d
++
++## Fase 6: detiene Metabase sin borrar sus dashboards (viven en Postgres)
++bi-down:
++	docker compose --profile bi stop metabase
+diff --git a/docker-compose.yml b/docker-compose.yml
+index ccd932f..70b3201 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -366,6 +366,75 @@ services:
+     mem_limit: 768m
+     restart: unless-stopped
+ 
++  # ---------- Fase 6: Metabase (perfil "bi") ----------
++  # Ninguno de los dos arranca con "docker compose up". Levántalos con:
++  #   make bi-up      (o: docker compose --profile bi up -d)
++
++  # Tarea de un solo uso: crea el usuario y la base "metabase" en el Postgres que ya existe.
++  # Los scripts de /docker-entrypoint-initdb.d solo corren cuando el volumen está vacío,
++  # y pg_data ya tiene datos de Airflow; por eso se hace con psql y de forma idempotente.
++  metabase-db-init:
++    image: postgres:16
++    profiles: ["bi"]
++    depends_on:
++      postgres:
++        condition: service_healthy
++    environment:
++      PGHOST: postgres
++      PGUSER: airflow
++      PGPASSWORD: ${POSTGRES_PASSWORD}
++      MB_DB_PASSWORD: ${MB_DB_PASSWORD}
++    entrypoint: ["/bin/sh", "-c"]
++    # \gexec ejecuta como SQL el texto que devuelve cada SELECT; con WHERE NOT EXISTS
++    # el SELECT no devuelve nada si ya existe, así que correrlo dos veces no rompe nada.
++    # format(... %L) pone la contraseña entre comillas de forma segura.
++    command:
++      - |
++        psql -v ON_ERROR_STOP=1 -v mbpass="$$MB_DB_PASSWORD" -d airflow <<'SQL'
++        SELECT format('CREATE ROLE metabase LOGIN PASSWORD %L', :'mbpass')
++          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'metabase')\gexec
++        SELECT 'CREATE DATABASE metabase OWNER metabase'
++          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'metabase')\gexec
++        SQL
++        echo "Base de datos de Metabase lista"
++    restart: "no"
++
++  metabase:
++    # 64 es la versión LTS (soporte hasta diciembre de 2027). Versión exacta, nunca latest.
++    image: metabase/metabase:v0.64.9.1
++    profiles: ["bi"]
++    depends_on:
++      metabase-db-init:
++        condition: service_completed_successfully
++      spark-thrift:
++        condition: service_started
++    environment:
++      # Base de la aplicación: usuarios, preguntas y dashboards. En Postgres y no en el H2
++      # que trae por defecto (un archivo que se corrompe fácil y no se puede respaldar en caliente).
++      MB_DB_TYPE: postgres
++      MB_DB_HOST: postgres
++      MB_DB_PORT: 5432
++      MB_DB_DBNAME: metabase
++      MB_DB_USER: metabase
++      MB_DB_PASS: ${MB_DB_PASSWORD}
++      JAVA_TIMEZONE: America/Mexico_City
++      # La JVM usa a lo mucho 1 GB de heap; el resto del límite queda para memoria fuera del heap.
++      JAVA_OPTS: "-Xmx1g"
++      MB_ANON_TRACKING_ENABLED: "false"
++      # Apaga TODAS las funciones de AI: Metabot, generación de SQL, servidor MCP,
++      # Agent API y chat embebido. Usamos Metabase como BI clásico.
++      MB_AI_FEATURES_ENABLED: "false"
++    ports:
++      - "127.0.0.1:3000:3000"
++    healthcheck:
++      test: ["CMD-SHELL", "curl --fail --silent http://localhost:3000/api/health || exit 1"]
++      interval: 15s
++      timeout: 5s
++      retries: 10
++      start_period: 90s   # la primera vez crea sus tablas en Postgres y tarda
++    mem_limit: 1536m
++    restart: unless-stopped
++
+ volumes:
+   spark_metastore:
+   pg_data:

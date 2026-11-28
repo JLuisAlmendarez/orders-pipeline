@@ -9,6 +9,9 @@
 
 Si una tarea falla, las siguientes no corren, el DAG queda en rojo y llega un aviso a Discord
 (on_failure_callback, ver airflow/plugins/pipeline_alerts.py).
+
+Las tareas que escriben en el lake (ingest_bronze, dbt_build) usan el pool "lake", que tiene
+un solo lugar y lo comparte lake_maintenance: así OPTIMIZE/VACUUM nunca corren a la vez que ellas.
 """
 
 from datetime import datetime, timedelta
@@ -48,10 +51,11 @@ def orders_hourly():
             "spark.driver.bindAddress": "0.0.0.0",
         },
         verbose=False,
+        pool="lake",
     )
 
     freshness = BashOperator(task_id="dbt_source_freshness", bash_command=f"{DBT} source freshness")
-    build = BashOperator(task_id="dbt_build", bash_command=f"{DBT} build")
+    build = BashOperator(task_id="dbt_build", bash_command=f"{DBT} build", pool="lake")
 
     ingest >> freshness >> build
 

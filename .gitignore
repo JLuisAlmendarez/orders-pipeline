@@ -22,3 +22,6 @@ airflow/config/airflow.cfg
 .DS_Store
 .idea/
 .vscode/
+
+# Memoria
+*.csv

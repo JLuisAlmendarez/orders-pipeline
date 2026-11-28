@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down
+.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -74,3 +74,8 @@ bi-up:
 ## Fase 6: detiene Metabase sin borrar sus dashboards (viven en Postgres)
 bi-down:
 	docker compose --profile bi rm -sf metabase metabase-db-init
+
+## Mantenimiento del lake: OPTIMIZE + VACUUM (7 días) de todas las tablas Delta.
+## Solo revisar sin cambiar nada: make lake-maintenance ARGS="--args '{dry_run: true}'"
+lake-maintenance:
+	cd dbt && DBT_PROFILES_DIR=. ../.venv/bin/dbt run-operation maintain_delta_tables $(ARGS)

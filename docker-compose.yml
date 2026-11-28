@@ -301,6 +301,8 @@ services:
         mkdir -p /opt/airflow/{logs,dags,plugins,config}
         /entrypoint airflow version
         /entrypoint airflow config list > /dev/null
+        # Pool "lake": 1 lugar para las tareas que escriben en el lake (idempotente: set crea o actualiza).
+        /entrypoint airflow pools set lake 1 "Un solo escritor del lake a la vez (Delta)"
         chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,plugins,config}
     environment:
       <<: *airflow-common-env
@@ -315,6 +317,11 @@ services:
   airflow-apiserver:
     <<: *airflow-common
     command: api-server
+    environment:
+      <<: *airflow-common-env
+      # Con 1 proceso, una petición pesada (por ejemplo, la UI refrescándose) bloquea también
+      # a las tareas, que hablan con este servidor por la Execution API. Con 2, uno atiende a cada quien.
+      AIRFLOW__API__WORKERS: "2"
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -346,7 +353,7 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
-    mem_limit: 2g   # scheduler + driver de Spark (512 MB) + dbt
+    mem_limit: 2560m   # scheduler + driver de Spark (512 MB) + dbt
     restart: unless-stopped
 
   # Lee los archivos de dags/ y los registra en la base de datos.
@@ -432,7 +439,7 @@ services:
       timeout: 5s
       retries: 10
       start_period: 90s   # la primera vez crea sus tablas en Postgres y tarda
-    mem_limit: 1536m
+    mem_limit: 1792m
     restart: unless-stopped
 
 volumes:

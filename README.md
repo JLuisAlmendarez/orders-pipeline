@@ -42,8 +42,6 @@ flowchart LR
 - **silver → gold:** tablas de ventas por día y por ciudad, más la dimensión de productos (desde un seed).
 - **Airflow** corre `ingest_bronze → dbt_source_freshness → dbt_build` cada hora, y avisa a Discord si una tarea falla.
 
-![Topic orders en Kafka UI: los pedidos llegando a sus 3 particiones](imgs/kafka_ui.png)
-
 ## Stack
 
 | Pieza | Versión | Para qué |
@@ -140,6 +138,8 @@ Todos los puertos se publican solo en `127.0.0.1`: nada queda expuesto a tu red.
 | Spark Thrift Server (JDBC) | `jdbc:hive2://127.0.0.1:10000` |
 | SeaweedFS: API S3 / filer / master | http://127.0.0.1:8333 · :8888 · :9333 |
 | Kafka UI (perfil `ui`) | http://127.0.0.1:8082 |
+
+![Topic orders en Kafka UI: los pedidos llegando a sus 3 particiones](imgs/kafka_ui.png)
 
 ![Spark master: el worker y las aplicaciones (Thrift Server e ingesta)](imgs/spark_master.png)
 

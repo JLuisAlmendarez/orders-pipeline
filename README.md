@@ -42,8 +42,6 @@ flowchart LR
 - **silver → gold:** tablas de ventas por día y por ciudad, más la dimensión de productos (desde un seed).
 - **Airflow** corre `ingest_bronze → dbt_source_freshness → dbt_build` cada hora, y avisa a Discord si una tarea falla.
 
-![Topic orders en Kafka UI: los pedidos llegando a sus 3 particiones](imgs/kafka_ui.png)
-
 ## Stack
 
 | Pieza | Versión | Para qué |
@@ -141,6 +139,8 @@ Todos los puertos se publican solo en `127.0.0.1`: nada queda expuesto a tu red.
 | SeaweedFS: API S3 / filer / master | http://127.0.0.1:8333 · :8888 · :9333 |
 | Kafka UI (perfil `ui`) | http://127.0.0.1:8082 |
 
+![Topic orders en Kafka UI: los pedidos llegando a sus 3 particiones](imgs/kafka_ui.png)
+
 ![Spark master: el worker y las aplicaciones (Thrift Server e ingesta)](imgs/spark_master.png)
 
 ## Comandos
@@ -198,19 +198,6 @@ GitHub Actions, en cada push a `main` y en cada pull request, con todas las acti
 | `dbt-checks` | `dbt parse` + `sqlfluff lint` |
 | `smoke-test` | **De punta a punta**: levanta Kafka, Spark y SeaweedFS en el runner, ingesta, `dbt build` y freshness. Corre solo si los jobs baratos pasaron |
 
-## Decisiones técnicas
-
-- **Delta Lake y no Iceberg:** es la pareja documentada para Spark 3.5 (Delta 4.1 dejó de soportarlo) y `dbt-spark` está más probado sobre Delta.
-- **SeaweedFS y no MinIO:** MinIO dejó de publicar imágenes de Docker de su edición comunitaria en octubre de 2025.
-- **Jars horneados en la imagen de Spark:** Delta, Kafka y `hadoop-aws` se descargan al construir, no en cada `spark-submit`. Arranques rápidos y versiones fijas.
-- **UTC para guardar, hora de México para el negocio:** `created_at` se guarda en UTC en silver; gold corta el día con `to_date(from_utc_timestamp(created_at, 'America/Mexico_City'))`. La zona horaria es una regla de negocio y vive en el modelo, no en la configuración del servidor.
-- **Reglas de negocio en gold, no en silver:** silver es incremental (reprocesarlo requiere `--full-refresh`); gold es `table` y se reconstruye completo en cada corrida, así que una corrección se aplica sola a todo el historial.
-- **Métricas calculadas como totales entre totales** (`sum(revenue) / sum(orders)`), nunca promedios de promedios.
-- **Perfiles de Compose:** Metabase (`bi`) y Kafka UI (`ui`) son opcionales; el pipeline no los necesita y así no gastan memoria siempre.
-- **Contenedores desechables:** todo el estado vive en volúmenes o en Postgres; eliminar y recrear un contenedor siempre es seguro.
-- **Mantenimiento del lake:** el almacenamiento nunca borra archivos por su cuenta (nada de TTL en SeaweedFS ni *lifecycle* en S3): solo Delta sabe qué archivos usa cada versión. Por eso la limpieza es `VACUUM`.
-- **Seguridad:** secretos en `.env`, puertos solo en `127.0.0.1`, Airflow sin acceso al socket de Docker, imágenes sin usuario root (`USER` explícito), actions fijadas por SHA (ver CVE-2026-33634, el compromiso de `trivy-action`).
-
 ## Recursos medidos
 
 Pico de memoria por servicio durante una corrida de `orders_hourly` con Metabase encendido (medido con `scripts/peak-mem.sh`, que dispara una corrida y registra el máximo de cada contenedor):
@@ -231,16 +218,6 @@ Pico de memoria por servicio durante una corrida de `orders_hourly` con Metabase
 | **Total simultáneo** | **~10 100** | |
 
 Los servicios Java (Kafka, Spark, Metabase) ocupan su heap completo al arrancar, así que su uso refleja su configuración más que su necesidad: su límite es *heap + memoria fuera del heap + margen*.
-
-## Problemas conocidos
-
-| Síntoma | Causa | Solución |
-|---|---|---|
-| Metabase: `The schema goldnull cannot be found` | El conector Spark SQL concatena un `null` cuando las opciones JDBC están vacías | Opciones adicionales JDBC: `;transportMode=binary` |
-| Metabase: `Timed out after 10.0 s` al conectar | El Thrift Server (1 core) está ocupado con `dbt build` | Reintentar fuera de la corrida, o subir `MB_DB_CONNECTION_TIMEOUT_MS` |
-| `network ... not found` al levantar Metabase | Contenedores detenidos que apuntan a una red ya borrada | `docker compose --profile bi rm -sf metabase metabase-db-init` y `make bi-up` |
-| Tareas de Airflow: `Could not reach the Execution API server` | El apiserver saturado (por ejemplo, la UI refrescándose con la máquina muy cargada) | `AIRFLOW__API__WORKERS: "2"` (ya configurado) y no saturar la máquina |
-| En WSL2 todo se vuelve lento | Windows y la VM de WSL compitiendo por la RAM | Fijar `memory=` en `.wslconfig` y dejar margen para Windows |
 
 ## VM en AWS (siguiente etapa)
 

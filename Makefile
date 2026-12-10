@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down dbx-plan dbx-up dbx-down aws-plan aws-up aws-load aws-run kafka-down aws-down aws-check
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down dbx-plan dbx-up dbx-down aws-plan aws-up aws-load aws-run aws-stop-runs kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -169,14 +169,23 @@ aws-run:
 	aws mwaa-serverless start-workflow-run --region $(AWS_REGION) --workflow-arn $$arn \
 		--override-parameters '{"count": "$(N)"}'
 
-## AWS: apaga MSK y Firehose apenas los pedidos están en S3; Databricks sigue sin ellos
-kafka-down:
+## AWS: detiene las corridas del workflow que sigan activas; AWS no deja borrar el workflow si hay alguna
+aws-stop-runs:
+	@arn=$$($(TOFU) -chdir=$(SESSION) output -raw workflow_arn 2>/dev/null) || exit 0; \
+	for run in $$(aws mwaa-serverless list-workflow-runs --region $(AWS_REGION) --workflow-arn $$arn \
+		--query 'WorkflowRuns[?contains(`["STARTING","QUEUED","RUNNING"]`, RunDetailSummary.Status)].RunId' --output text); do \
+		echo "Deteniendo la corrida $$run del workflow"; \
+		aws mwaa-serverless stop-workflow-run --region $(AWS_REGION) --workflow-arn $$arn --run-id $$run > /dev/null; \
+	done
+
+## AWS: apaga MSK y Firehose apenas los pedidos están en S3 (también borra la Lambda y el workflow, que dependen de MSK)
+kafka-down: aws-stop-runs
 	$(TOFU) -chdir=$(SESSION) destroy \
 		-target=aws_kinesis_firehose_delivery_stream.orders \
 		-target=aws_msk_serverless_cluster.main
 
 ## AWS: termina la sesión: destruye todo infra/session y revisa que no quede nada cobrando
-aws-down:
+aws-down: aws-stop-runs
 	$(TOFU) -chdir=$(SESSION) destroy
 	$(MAKE) aws-check
 

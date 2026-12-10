@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up kafka-down aws-down aws-check
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up aws-load kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -126,15 +126,26 @@ base-up:
 base-down:
 	$(TOFU) -chdir=$(BASE) destroy
 
-## AWS: muestra qué crearía infra/session, sin tocar nada
-aws-plan:
+## AWS: muestra qué crearía infra/session, sin tocar nada (arma antes el zip de la Lambda)
+aws-plan: lambda-package
 	$(TOFU) -chdir=$(SESSION) init -input=false
 	$(TOFU) -chdir=$(SESSION) plan
 
-## AWS: empieza una sesión: crea MSK Serverless, Firehose y la Lambda (MSK tarda unos minutos)
-aws-up:
+## AWS: empieza una sesión: crea MSK Serverless, la Lambda, el topic y Firehose (MSK tarda unos minutos)
+aws-up: lambda-package
 	$(TOFU) -chdir=$(SESSION) init -input=false
 	$(TOFU) -chdir=$(SESSION) apply
+
+## AWS: invoca la Lambda para mandar N pedidos a MSK. Ejemplo: make aws-load N=50000
+## Firehose los deja en landing/orders/ en uno o dos minutos.
+aws-load:
+	@fn=$$($(TOFU) -chdir=$(SESSION) output -raw producer_function_name) && \
+	aws lambda invoke --region $(AWS_REGION) --function-name $$fn \
+		--cli-binary-format raw-in-base64-out --cli-read-timeout 900 \
+		--payload '{"count": $(N)}' build/aws-load.json > build/aws-load-meta.json && \
+	cat build/aws-load.json && echo && \
+	if grep -q FunctionError build/aws-load-meta.json; then \
+		echo "La Lambda falló. Revisa sus logs en CloudWatch: /aws/lambda/$$fn"; exit 1; fi
 
 ## AWS: apaga MSK y Firehose apenas los pedidos están en S3; Databricks sigue sin ellos
 kafka-down:

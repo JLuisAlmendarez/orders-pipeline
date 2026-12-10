@@ -2,7 +2,7 @@
 
 La invoca el workflow de MWAA Serverless (o `aws lambda invoke` a mano) con un evento como:
     {"count": 50000}
-Sin `count`, usa la variable COUNT (por defecto 50000).
+Sin `count`, usa la variable COUNT (por defecto 50000). Con {"setup": true} solo crea el topic.
 
 Usa la misma lógica que el modo por lotes local (producer.run_batch). En la Lambda:
   KAFKA_AUTH=iam        se autentica con el rol de la Lambda (OAUTHBEARER firmado con IAM)
@@ -48,6 +48,12 @@ def ensure_topic() -> None:
 
 
 def handler(event, context):
+    # {"setup": true}: solo crea el topic. Lo usa infra/session para que el topic exista
+    # antes de crear Firehose, que lee de él.
+    if (event or {}).get("setup"):
+        ensure_topic()
+        return {"topic": producer.TOPIC, "ok": True}
+
     count = int((event or {}).get("count") or os.getenv("COUNT", "50000"))
     if count <= 0:
         raise ValueError("count debe ser mayor que 0")

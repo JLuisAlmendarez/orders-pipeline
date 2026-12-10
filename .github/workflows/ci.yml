@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stack: [infra/base]
+        stack: [infra/base, infra/session]
     steps:
       - name: Descargar el repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,9 +98,11 @@ jobs:
         run: tofu fmt -check -recursive -diff
         working-directory: ${{ matrix.stack }}
 
+      # infra/session calcula el hash del zip de la Lambda; en CI basta un archivo vacío.
       - name: tofu validate
         working-directory: ${{ matrix.stack }}
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/build" && touch "$GITHUB_WORKSPACE/build/producer-lambda.zip"
           tofu init -backend=false -input=false
           tofu validate
 

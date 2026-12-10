@@ -7,6 +7,11 @@ output "warehouse_http_path" {
   value       = databricks_sql_endpoint.dbt.odbc_params[0].path
 }
 
+output "job_url" {
+  description = "Job de bronze + dbt en el workspace."
+  value       = databricks_job.orders.url
+}
+
 output "landing_path" {
   description = "--landing de ingest_bronze.py."
   value       = "${local.lake_url}/landing/orders/"

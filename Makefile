@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up aws-load kafka-down aws-down aws-check
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up aws-load aws-run kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -146,6 +146,12 @@ aws-load:
 	cat build/aws-load.json && echo && \
 	if grep -q FunctionError build/aws-load-meta.json; then \
 		echo "La Lambda falló. Revisa sus logs en CloudWatch: /aws/lambda/$$fn"; exit 1; fi
+
+## AWS: arranca el workflow de MWAA Serverless (Lambda y espera de S3). Ejemplo: make aws-run N=50000
+aws-run:
+	@arn=$$($(TOFU) -chdir=$(SESSION) output -raw workflow_arn) && \
+	aws mwaa-serverless start-workflow-run --region $(AWS_REGION) --workflow-arn $$arn \
+		--override-parameters '{"count": "$(N)"}'
 
 ## AWS: apaga MSK y Firehose apenas los pedidos están en S3; Databricks sigue sin ellos
 kafka-down:

@@ -10,6 +10,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    # Solo para el workflow de MWAA Serverless, que hashicorp/aws todavía no tiene.
+    awscc = {
+      source  = "hashicorp/awscc"
+      version = "~> 1.112"
+    }
   }
 
   # Estado local (infra/session/terraform.tfstate, fuera de git), igual que infra/base.
@@ -24,6 +29,10 @@ provider "aws" {
       stack   = "session"
     }
   }
+}
+
+provider "awscc" {
+  region = local.base.region
 }
 
 data "terraform_remote_state" "base" {

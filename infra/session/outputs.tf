@@ -3,6 +3,11 @@ output "producer_function_name" {
   value       = aws_lambda_function.producer.function_name
 }
 
+output "workflow_arn" {
+  description = "Workflow de MWAA Serverless que arranca `make aws-run`."
+  value       = awscc_mwaaserverless_workflow.orders.workflow_arn
+}
+
 output "msk_cluster_arn" {
   value = aws_msk_serverless_cluster.main.arn
 }

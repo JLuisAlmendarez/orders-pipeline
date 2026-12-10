@@ -1,0 +1,28 @@
+# Workflow de MWAA Serverless (formato DAG Factory). OpenTofu llena ${function_name}
+# y ${bucket} y lo sube a s3://<bucket>/workflows/orders_aws.yaml.
+# Sin schedule: corre solo a mano (make aws-run) o desde la API.
+#
+# 1. produce_orders invoca la Lambda del producer y falla si el lote no terminó.
+# 2. wait_landing espera a que Firehose deje archivos de la hora actual en landing/orders/.
+# Bronze y dbt los corre el job de Databricks cuando llegan esos archivos.
+orders_aws:
+  dag_id: orders_aws
+  params:
+    count: 50000
+  tasks:
+    produce_orders:
+      operator: airflow.providers.amazon.aws.operators.lambda_function.LambdaInvokeFunctionOperator
+      function_name: ${function_name}
+      payload: '{"count": {{ params.count }}}'
+      invocation_type: RequestResponse
+      retries: 0
+    wait_landing:
+      operator: airflow.providers.amazon.aws.sensors.s3.S3KeySensor
+      dependencies: [produce_orders]
+      bucket_name: ${bucket}
+      # Firehose agrega AAAA/MM/DD/HH/ (UTC) después de landing/orders/.
+      bucket_key: "landing/orders/{{ logical_date.strftime('%Y/%m/%d/%H') }}/*"
+      wildcard_match: true
+      poke_interval: 30
+      timeout: 900
+      retries: 0

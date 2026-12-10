@@ -145,7 +145,11 @@ data "aws_iam_policy_document" "firehose" {
       "s3:GetObject",
       "s3:PutObject",
     ]
-    resources = ["${aws_s3_bucket.lake.arn}/landing/orders/*"]
+    # landing/errors/ recibe los registros que Firehose no pudo entregar.
+    resources = [
+      "${aws_s3_bucket.lake.arn}/landing/orders/*",
+      "${aws_s3_bucket.lake.arn}/landing/errors/*",
+    ]
   }
 
   statement {
@@ -166,5 +170,86 @@ data "aws_iam_policy_document" "firehose" {
     sid       = "Logs"
     actions   = ["logs:PutLogEvents"]
     resources = ["arn:aws:logs:${var.region}:${local.account_id}:log-group:/aws/kinesisfirehose/${var.project}*:*"]
+  }
+}
+
+# ---------------------------------------------------------------------------
+# Workflow de MWAA Serverless: invoca la Lambda del producer y espera que
+# Firehose deje archivos en landing/orders/. Corre en la red de AWS (sin VPC),
+# así que no necesita NAT para llamar a Lambda ni a S3.
+# ---------------------------------------------------------------------------
+
+resource "aws_iam_role" "workflow" {
+  name               = "${var.project}-workflow"
+  assume_role_policy = data.aws_iam_policy_document.workflow_trust.json
+}
+
+data "aws_iam_policy_document" "workflow_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["airflow-serverless.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "workflow" {
+  name   = "lambda-y-s3-landing"
+  role   = aws_iam_role.workflow.id
+  policy = data.aws_iam_policy_document.workflow.json
+}
+
+data "aws_iam_policy_document" "workflow" {
+  statement {
+    sid       = "InvocarProducer"
+    actions   = ["lambda:InvokeFunction"]
+    resources = ["arn:aws:lambda:${var.region}:${local.account_id}:function:${var.project}-producer"]
+  }
+
+  # La definición YAML (workflows/) y el sensor de landing/orders/.
+  statement {
+    sid       = "S3Listar"
+    actions   = ["s3:ListBucket", "s3:GetBucketLocation"]
+    resources = [aws_s3_bucket.lake.arn]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["landing/orders/*", "workflows/*"]
+    }
+  }
+
+  statement {
+    sid     = "S3Leer"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = [
+      "${aws_s3_bucket.lake.arn}/landing/orders/*",
+      "${aws_s3_bucket.lake.arn}/workflows/*",
+    ]
+  }
+
+  statement {
+    sid       = "KmsLake"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.lake.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.region}.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid = "Logs"
+    actions = [
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+    ]
+    resources = ["arn:aws:logs:${var.region}:${local.account_id}:log-group:/aws/mwaa-serverless/${var.project}*:*"]
   }
 }

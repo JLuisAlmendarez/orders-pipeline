@@ -33,3 +33,8 @@ output "producer_lambda_role_arn" {
 output "firehose_role_arn" {
   value = aws_iam_role.firehose.arn
 }
+
+output "workflow_role_arn" {
+  description = "Rol de ejecución del workflow de MWAA Serverless."
+  value       = aws_iam_role.workflow.arn
+}

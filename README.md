@@ -2,280 +2,199 @@
 
 [![ci](https://github.com/JLuisAlmendarez/orders-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/JLuisAlmendarez/orders-pipeline/actions/workflows/ci.yml)
 
-Pipeline de datos de una tienda en línea, de punta a punta: un productor genera pedidos, **Kafka** los recibe, **Spark** los escribe en un lake **Delta** por capas (bronze, silver, gold), **dbt** los limpia, modela y prueba, **Airflow** orquesta todo cada hora y **Metabase** muestra el resultado.
+Pipeline de datos de una tienda en línea, de punta a punta en la nube: una **Lambda** genera pedidos, **MSK Serverless** (Kafka) los recibe, **Firehose** los deja en **S3**, y **Databricks** los sube por capas (bronze, silver, gold) con Auto Loader y **dbt**. **MWAA Serverless** (Airflow) orquesta la carga, y toda la infraestructura se escribe con **OpenTofu**.
 
-Es un proyecto de portafolio para **aprender a administrar cada herramienta**, por eso empieza 100 % local con Docker Compose, sin costos de nube, y crece en etapas hacia AWS.
+Es un proyecto de portafolio para aprender a administrar cada pieza. Empezó 100 % local con Docker Compose; esa versión sigue intacta en la rama [`local`](https://github.com/JLuisAlmendarez/orders-pipeline/tree/local). Esta rama, `aws`, es solo nube.
 
 | Etapa | Estado |
 |---|---|
-| **Parte 1 · Local** (Docker Compose) | ✅ Terminada |
-| **Parte 1 · VM en AWS** (el mismo compose en un servidor) | 🔜 Siguiente |
-| **Parte 2 · Servicios administrados de AWS** | 📝 Planeada |
-
----
-
-# Parte 1 · Local y VM en AWS
+| **Local** (Docker Compose: Kafka, Spark, Delta, Airflow, Metabase) | ✅ Terminada, rama `local` |
+| **AWS + Databricks**, fase 0: infraestructura base y Databricks | ✅ Terminada |
+| **AWS + Databricks**, día 1: primeros 50,000 pedidos | ✅ Terminada |
+| **AWS + Databricks**, día 2: otros 50,000 pedidos y comparación de días | 🔜 Siguiente |
 
 ## Arquitectura
 
 ```mermaid
 flowchart LR
-    P[producer<br/>Python + Faker] -->|JSON| K[(Kafka 4.1<br/>KRaft · topic orders)]
-    K -->|ingest_bronze.py<br/>Structured Streaming| B
+    W[MWAA Serverless<br/>workflow orders_aws] -->|invoca| L[Lambda producer<br/>Python 3.12 + Faker]
+    L -->|IAM · puerto 9098| K[(MSK Serverless<br/>topic orders)]
+    K --> F[Firehose<br/>conexión privada]
+    F -->|JSON por hora UTC| S3[(S3 · landing/orders/<br/>cifrado con KMS)]
+    W -.->|S3KeySensor| S3
 
-    subgraph LAKE[Lake Delta en SeaweedFS · s3a://lake]
-        B[bronze<br/>orders_raw] --> S[silver<br/>stg_orders]
-        S --> G[gold<br/>fct_sales_daily<br/>fct_sales_by_city<br/>dim_products]
+    S3 -->|llegada de archivos| J
+
+    subgraph DBX[Databricks serverless · catálogo orders]
+        J[Job orders-pipeline-orders] --> B[bronze<br/>orders_raw<br/>Auto Loader]
+        B --> SV[silver<br/>stg_orders]
+        SV --> G[gold<br/>fct_sales_daily<br/>fct_sales_by_city<br/>dim_products]
+        G --> D[Dashboard<br/>Databricks SQL]
     end
-
-    T[Spark Thrift Server<br/>puerto 10000] --- LAKE
-    D[dbt 1.11] -->|SQL vía Thrift| T
-    M[Metabase] -->|SQL vía Thrift| T
-
-    A[Airflow 3.4<br/>LocalExecutor] -->|spark-submit| B
-    A -->|dbt build| D
-    A -.->|si falla| W[Discord]
 ```
 
-- **Kafka → bronze:** `ingest_bronze.py` lee el topic con `trigger(availableNow=True)`: procesa lo nuevo desde la última corrida y termina. El checkpoint evita duplicados entre corridas.
-- **bronze → silver:** `stg_orders` (incremental con `merge`) abre el JSON, tipa columnas, descarta montos inválidos y deduplica por `order_id`.
-- **silver → gold:** tablas de ventas por día y por ciudad, más la dimensión de productos (desde un seed).
-- **Airflow** corre `ingest_bronze → dbt_source_freshness → dbt_build` cada hora, y avisa a Discord si una tarea falla.
+- **Lambda → MSK:** `producer/lambda_handler.py` crea el topic si no existe y publica N pedidos con autenticación IAM (OAUTHBEARER). Mete a propósito duplicados y montos negativos para que silver tenga qué limpiar.
+- **MSK → S3:** Firehose lee el topic por una conexión privada (sin internet ni NAT) y escribe en `landing/orders/AAAA/MM/DD/HH/`, en hora UTC.
+- **S3 → bronze:** el job de Databricks se dispara solo cuando llegan archivos. `spark/jobs/ingest_bronze.py` corre Auto Loader con `availableNow`: procesa lo nuevo y termina; el checkpoint evita leer dos veces el mismo archivo.
+- **bronze → silver → gold:** `dbt build` en el SQL warehouse. `stg_orders` (incremental, `merge`) tipa columnas, descarta montos inválidos y deduplica por `order_id`. Gold corta el día en **hora de México**; todo lo anterior está en UTC.
+- **Orquestación:** el workflow `orders_aws` invoca la Lambda y espera con un sensor a que Firehose deje archivos del día. Databricks no depende del workflow: su trigger es la llegada de archivos.
 
 ## Stack
 
-| Pieza | Versión | Para qué |
+| Pieza | Servicio | Para qué |
 |---|---|---|
-| Apache Kafka | 4.1.2 (KRaft, sin ZooKeeper) | Recibe los pedidos (topic `orders`, 3 particiones) |
-| Apache Spark | 3.5.9 (standalone: master, 1 worker, Thrift Server) | Ingesta a bronze y motor SQL de dbt y Metabase |
-| Delta Lake | 3.3.3 | Formato de tabla: transacciones, historial, *time travel* |
-| SeaweedFS | 4.22 | Almacenamiento compatible con S3 (bucket `lake`) |
-| dbt | dbt-core 1.11 + dbt-spark (PyHive) | silver y gold, con tests |
-| Apache Airflow | 3.4.0 (LocalExecutor) | Orquestación |
-| PostgreSQL | 16 | Metadatos de Airflow y de Metabase |
-| Metabase | 0.64 (LTS), perfil `bi` | Dashboard sobre gold |
+| Productor | AWS Lambda (python3.12, confluent-kafka) | Genera y publica los pedidos |
+| Kafka | Amazon MSK Serverless | Topic `orders`, 3 particiones, autenticación IAM |
+| Entrega a S3 | Amazon Data Firehose | De MSK a `landing/orders/`, sin código |
+| Lake | Amazon S3 + KMS, Unity Catalog | Archivos crudos y tablas Delta del catálogo `orders` |
+| Procesamiento | Databricks serverless (job + SQL warehouse 2X-Small) | Auto Loader a bronze y motor de dbt |
+| Transformación | dbt-core 1.11 + dbt-databricks 1.13 | silver y gold, con tests |
+| Orquestación | Amazon MWAA Serverless | Workflow `orders_aws` (DAG Factory en YAML) |
+| Dashboard | Databricks SQL | Ventas por día y por ciudad sobre gold |
+| Infraestructura | OpenTofu 1.13 (proveedores `aws`, `awscc`, `databricks`) | Tres stacks: `base`, `session`, `databricks` |
+| Avisos | AWS Budgets y correo de Databricks | Gasto y fallos del job |
+
+## Infraestructura: tres stacks
+
+La infraestructura se divide para que **lo caro viva poco**:
+
+| Stack | Qué tiene | Vida | Costo |
+|---|---|---|---|
+| `infra/base` | Bucket S3 cifrado con KMS y versionado, roles IAM, VPC sin internet ni NAT, alarma de Budgets | Siempre | Cerca de 1 USD al mes (la llave KMS) |
+| `infra/databricks` | Storage credential, external location, catálogo `orders`, SQL warehouse y el job | Siempre | Solo DBUs mientras corre algo |
+| `infra/session` | MSK Serverless, Firehose, la Lambda y el workflow de MWAA Serverless | **Solo durante una sesión** | MSK cobra por hora: se destruye apenas terminan los pedidos |
+
+El workflow usa el proveedor `awscc` porque `hashicorp/aws` todavía no tiene el recurso de MWAA Serverless. El estado de OpenTofu es local y nunca se sube.
 
 ## Requisitos
 
-- **Docker Engine con Compose v2**, en Linux o en WSL2.
-- **Memoria:** el pico medido con todo encendido (incluido Metabase, durante una corrida de `orders_hourly`) es de **~10 GB**. Recomendado: **12 GB o más libres para Docker**. En WSL2, revisa el límite con `free -h` y ajústalo en `%UserProfile%\.wslconfig` (`[wsl2] memory=...`).
-- **CPU:** 4 núcleos o más.
-- **Opcional, para correr dbt fuera de Docker:** [uv](https://docs.astral.sh/uv/) (instala Python 3.13; dbt 1.11 todavía no funciona con 3.14).
+- Una cuenta de AWS con un usuario IAM con permisos de administrador y la **AWS CLI 2** (con soporte de `mwaa-serverless`).
+- Un workspace de **Databricks** en `us-east-1` con Unity Catalog (por ejemplo, la prueba de AWS Marketplace) y un token personal con alcance `all-apis`.
+- **OpenTofu 1.13** y **Docker** (solo para armar el zip de la Lambda con las ruedas de Linux correctas).
+- Opcional, para correr dbt desde tu máquina: [uv](https://docs.astral.sh/uv/).
 
-## Levantarlo desde cero
+## Configuración
 
-**1. Clona el repo y crea tu `.env`.** El `.env` nunca se sube; el repo trae `.env.example` con valores de mentira.
+**1. Clona el repo y crea tu `.env`.** El Makefile lo carga, así que `tofu`, `aws` y dbt ven sus variables. Nunca se sube.
 
 ```bash
 git clone https://github.com/JLuisAlmendarez/orders-pipeline.git
 cd orders-pipeline
+git switch aws
 cp .env.example .env
 ```
 
-Cambia cada valor marcado. `.env.example` trae, junto a cada variable, el comando para generarla:
-
-| Variable | Cómo generarla |
+| Variable | Qué es |
 |---|---|
-| `KAFKA_CLUSTER_ID` | `docker run --rm apache/kafka:4.1.2 /opt/kafka/bin/kafka-storage.sh random-uuid` |
-| `AIRFLOW_FERNET_KEY` | `docker run --rm apache/airflow:3.4.0 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `AIRFLOW_JWT_SECRET`, `MB_DB_PASSWORD` | `openssl rand -hex 32` |
-| `AIRFLOW_UID` | `id -u` |
-| `ALERT_WEBHOOK_URL` | Opcional: webhook de un canal de Discord (vacío = sin avisos) |
+| `AWS_PROFILE` | Perfil de la CLI, por ejemplo `orders-pipeline` |
+| `TF_VAR_budget_email` | Correo que recibe los avisos de Budgets |
+| `DATABRICKS_HOST` | Host del workspace, sin `https://` |
+| `DATABRICKS_TOKEN` | Token personal; ponle fecha de vencimiento |
+| `DATABRICKS_HTTP_PATH` | Se llena después de `make dbx-up`, que lo imprime |
+| `DATABRICKS_CATALOG` | `orders` |
 
-**2. Levanta el stack.** La primera vez construye las imágenes propias (Spark con los jars de Delta, Kafka y S3; Airflow con Java, Spark y dbt): unos 10 minutos.
-
-```bash
-make up
-make ps          # espera a que kafka, postgres y los servicios de airflow digan (healthy)
-```
-
-**3. Primera ingesta y registro de bronze.** Solo se hace una vez: crea la tabla Delta de bronze y la registra en el catálogo del Thrift Server para que dbt la vea. Espera un minuto a que el producer mande pedidos.
+**2. Inicia sesión en AWS** (dura unas horas; repítelo en cada sesión):
 
 ```bash
-make ingest      # Kafka -> bronze
-make register    # registra bronze.orders_raw en el metastore
+aws login --profile orders-pipeline --region us-east-1
 ```
 
-**4. Enciende la orquestación.** Los DAGs nacen pausados a propósito (`DAGS_ARE_PAUSED_AT_CREATION`).
+**3. Crea lo que vive siempre.** Cada `*-up` muestra el plan y pide escribir `yes`.
 
 ```bash
-docker compose exec airflow-scheduler airflow dags unpause orders_hourly
-docker compose exec airflow-scheduler airflow dags unpause lake_maintenance
-docker compose exec airflow-scheduler airflow dags trigger orders_hourly   # la primera, sin esperar a la hora
+make base-up     # infra/base
+make dbx-up      # infra/databricks; copia el DATABRICKS_HTTP_PATH que imprime a tu .env
 ```
 
-Sigue la corrida en http://127.0.0.1:8080 (usuario y contraseña: los de tu `.env`).
+## Una sesión de carga
 
-**5. (Opcional) Metabase.**
+Cada sesión enciende MSK, manda los pedidos y lo apaga todo. Dura de 30 a 60 minutos.
 
 ```bash
-make bi-up       # 1 a 3 minutos la primera vez
+aws login --profile orders-pipeline --region us-east-1
+make aws-up              # MSK tarda unos minutos en quedar ACTIVE
+make aws-run N=50000     # arranca el workflow: Lambda y sensor de S3
+make aws-down            # destruye infra/session y corre aws-check
 ```
 
-En http://127.0.0.1:3000 crea tu admin y agrega la base de datos **Spark SQL**:
+Entre `aws-run` y `aws-down`:
 
-| Campo | Valor |
-|---|---|
-| Host / Puerto | `spark-thrift` / `10000` |
-| Nombre de la base | `gold` |
-| Usuario / contraseña | vacíos |
-| Opciones adicionales JDBC | `;transportMode=binary` (ver [Problemas conocidos](#problemas-conocidos)) |
-| Sincronización y escaneo | Diarios, para no competir con `dbt build` por el core del Thrift Server |
+1. La Lambda publica los pedidos en unos segundos.
+2. Firehose deja los archivos en `landing/orders/` en uno o dos minutos.
+3. El job de Databricks arranca solo unos 2 minutos después del último archivo y corre bronze y `dbt build`.
+4. En cuanto los archivos están en S3, MSK ya no hace falta: `make aws-down` (o `make kafka-down` si quieres conservar algo más).
 
-**Apagar** (no borra datos): `make down`. **Empezar de cero** (borra todos los volúmenes, también los dashboards de Metabase): `make reset`.
-
-## Interfaces
-
-Todos los puertos se publican solo en `127.0.0.1`: nada queda expuesto a tu red.
-
-| Interfaz | URL |
-|---|---|
-| Airflow | http://127.0.0.1:8080 |
-| Metabase (perfil `bi`) | http://127.0.0.1:3000 |
-| Spark master | http://127.0.0.1:9090 |
-| Spark worker | http://127.0.0.1:9091 |
-| Spark Thrift Server (UI de la app) | http://127.0.0.1:4041 |
-| Spark Thrift Server (JDBC) | `jdbc:hive2://127.0.0.1:10000` |
-| SeaweedFS: API S3 / filer / master | http://127.0.0.1:8333 · :8888 · :9333 |
-| Kafka UI (perfil `ui`) | http://127.0.0.1:8082 |
-
-![Topic orders en Kafka UI: los pedidos llegando a sus 3 particiones](imgs/kafka_ui.png)
-
-![Spark master: el worker y las aplicaciones (Thrift Server e ingesta)](imgs/spark_master.png)
+`aws-down` detiene primero las corridas del workflow que sigan activas, porque AWS no deja borrar un workflow con corridas en curso.
 
 ## Comandos
 
 | Comando | Qué hace |
 |---|---|
-| `make up` / `make down` | Levanta / detiene todo (incluidos los perfiles `bi` y `ui`), sin borrar datos |
-| `make reset` | Detiene todo y **borra los volúmenes** |
-| `make ps` / `make stats` / `make logs` | Estado, consumo de memoria y CPU, logs |
-| `make ingest` / `make register` | Ingesta manual a bronze / registro de bronze en el catálogo |
-| `make beeline` | Consola SQL contra el Thrift Server |
-| `make dbt-install` | Crea `.venv` con dbt (Python 3.13, vía uv) |
-| `make dbt-seed` / `make dbt-build` / `make dbt-freshness` | dbt desde tu máquina |
-| `make dbt-lint` | sqlfluff, igual que el CI |
-| `make bi-up` / `make bi-down` | Enciende / elimina los contenedores de Metabase (sus dashboards viven en Postgres) |
-| `make lake-maintenance` | `OPTIMIZE` + `VACUUM` de todas las tablas Delta (`ARGS="--args '{dry_run: true}'"` para solo revisar) |
+| `make base-plan` / `make base-up` | Plan y `tofu apply` de `infra/base`. Solo la primera vez o si cambia |
+| `make base-down` | **Borra** `infra/base`. El bucket debe estar vacío |
+| `make dbx-plan` / `make dbx-up` | Plan y `tofu apply` de `infra/databricks`. También sube a Databricks `ingest_bronze.py` y el proyecto dbt |
+| `make dbx-down` | **Borra** el catálogo `orders` con sus tablas, el warehouse, el job y el acceso al bucket |
+| `make lambda-package` | Arma `build/producer-lambda.zip` en un contenedor (lo corren `aws-plan` y `aws-up`) |
+| `make aws-plan` | Muestra qué crearía `infra/session`, sin tocar nada |
+| `make aws-up` | Crea MSK, Firehose, la Lambda (y el topic) y el workflow |
+| `make aws-run N=50000` | Arranca el workflow de MWAA Serverless |
+| `make aws-load N=50000` | Solo invoca la Lambda, sin el workflow. Sirve para probar MSK y Firehose |
+| `make aws-stop-runs` | Detiene las corridas activas del workflow |
+| `make kafka-down` | Destruye MSK y Firehose (y lo que depende de ellos) |
+| `make aws-down` | Destruye todo `infra/session` y corre `aws-check` |
+| `make aws-check` | Falla si queda algún clúster de MSK o stream de Firehose en la región |
+| `make dbt-install` / `make dbt-build` / `make dbt-lint` | dbt desde tu máquina contra el warehouse, y sqlfluff como en el CI |
 
-## Orquestación
+## Seguridad y costo
 
-| DAG | Cuándo | Qué hace |
-|---|---|---|
-| `orders_hourly` | `@hourly` | `ingest_bronze` (SparkSubmitOperator) → `dbt_source_freshness` → `dbt_build` |
-| `lake_maintenance` | `@weekly` | `OPTIMIZE` (junta archivos pequeños) + `VACUUM` con 7 días de retención |
-| `dbt_build` | manual | Solo dbt, para depurar. Debe quedar pausado para no competir con `orders_hourly` |
-
-![Corridas de orders_hourly en Airflow](imgs/orders_hourly.png)
-
-![Corrida de lake_maintenance: OPTIMIZE y VACUUM de las tablas Delta](imgs/lake_maintenance.png)
-
-- **Pool `lake` (1 lugar):** lo comparten las tareas que escriben en el lake (`ingest_bronze`, `dbt_build`, `optimize_vacuum`), para que dos escritores nunca choquen en la misma tabla Delta. Lo crea `airflow-init`.
-- **Avisos:** `on_failure_callback` en `default_args` (`airflow/plugins/pipeline_alerts.py`) manda a Discord el DAG, la tarea, el intento y el error. Solo se dispara en el último intento (`retries=1`).
-- **Reintentos:** 1, a los 5 minutos.
-
-![Aviso de fallo en Discord](imgs/discord_alertas.png)
-
-## Resultado: dashboard en Metabase
-
-Metabase consulta gold en vivo a través del Thrift Server: ingresos, pedidos, ticket promedio y unidades, ventas por día y por ciudad. Cada tarjeta es una consulta SQL sobre `fct_sales_daily` o `fct_sales_by_city`.
-
-![Dashboard de ventas en Metabase](imgs/metabase.png)
-
-El último día de la gráfica siempre está **en curso**: el día de negocio se corta a medianoche en hora de México y gold se actualiza cada hora, así que ese día solo trae lo que va desde las 00:00. No es una caída de ventas.
+- **Sin red pública:** la VPC no tiene internet gateway ni NAT. La Lambda llega a MSK por la red privada y Firehose usa conectividad privada.
+- **Sin llaves de larga duración:** la Lambda y Firehose se autentican con roles IAM; la CLI usa `aws login` con sesiones temporales. Databricks entra al bucket con un rol IAM propio de Unity Catalog.
+- **S3:** acceso público bloqueado, cifrado con KMS y versionado. Firehose solo escribe en `landing/` y el workflow solo lee `landing/orders/` y `workflows/`; el rol de Unity Catalog es el único con acceso a todo el bucket.
+- **Costo:** MSK Serverless es lo único caro y solo existe durante una sesión; `make aws-check` confirma que no quedó encendido. Budgets avisa por correo con un tope de 10 USD al mes. El SQL warehouse se apaga solo a los 10 minutos.
 
 ## Calidad y CI
 
-Tests de dbt: `not_null`, `unique`, `accepted_values`, `relationships`, `source freshness` sobre bronze, y dos tests propios: `assert_positive_amount` y `assert_gold_not_empty` (falla si gold quedó vacío, para que "todo verde sin filas" no pase por éxito).
+Tests de dbt: `not_null`, `unique`, `accepted_values`, `relationships`, `source freshness` sobre bronze, y dos propios: `assert_positive_amount` y `assert_gold_not_empty` (para que "todo verde sin filas" no pase por éxito).
 
-GitHub Actions, en cada push a `main` y en cada pull request, con todas las actions fijadas por commit SHA:
+GitHub Actions corre en cada push a `aws` y `local` y en cada pull request, con todas las actions fijadas por commit SHA:
 
 | Job | Qué revisa |
 |---|---|
-| `trivy-repo` | Dependencias vulnerables, secretos filtrados y malas configuraciones (falla con HIGH o CRITICAL) |
-| `trivy-images` | Vulnerabilidades de las imágenes de terceros (solo reporta) |
-| `compose-check` | Que `docker-compose.yml` sea válido |
-| `dbt-checks` | `dbt parse` + `sqlfluff lint` |
-| `smoke-test` | **De punta a punta**: levanta Kafka, Spark y SeaweedFS en el runner, ingesta, `dbt build` y freshness. Corre solo si los jobs baratos pasaron |
+| `trivy-repo` | Dependencias vulnerables, secretos filtrados y malas configuraciones, incluida la de `infra/` (falla con HIGH o CRITICAL) |
+| `tofu-checks` | `tofu fmt -check` y `tofu validate` de los tres stacks, sin conectarse a AWS |
+| `dbt-checks` | `dbt parse` y `sqlfluff lint` |
+| `compose-check` / `trivy-images` | El `docker-compose.yml` y sus imágenes, que se heredan de la rama `local` |
 
-## Recursos medidos
+La prueba de punta a punta es la propia sesión en AWS.
 
-Pico de memoria por servicio durante una corrida de `orders_hourly` con Metabase encendido (medido con `scripts/peak-mem.sh`, que dispara una corrida y registra el máximo de cada contenedor):
+## Resultados
 
-| Servicio | Pico (MiB) | Límite (MiB) |
-|---|---|---|
-| spark-worker (daemon + executors de la ingesta y del Thrift Server) | 2 879 | 4 096 |
-| spark-thrift | 1 846 | 2 048 |
-| airflow-scheduler (incluye el driver de Spark y dbt) | 1 602 | 2 560 |
-| metabase | 1 585 | 1 792 |
-| airflow-apiserver (2 workers) | 749 | 1 024 |
-| kafka | 641 | 1 024 |
-| airflow-dag-processor | 378 | 768 |
-| seaweedfs | 302 | 512 |
-| spark-master | 293 | 1 536 |
-| postgres | 144 | 512 |
-| producer | 30 | 256 |
-| **Total simultáneo** | **~10 100** | |
-
-Los servicios Java (Kafka, Spark, Metabase) ocupan su heap completo al arrancar, así que su uso refleja su configuración más que su necesidad: su límite es *heap + memoria fuera del heap + margen*.
-
-## VM en AWS (siguiente etapa)
-
-El mismo `docker-compose.yml`, sin cambios, en un servidor Linux. Sigues administrando cada herramienta tú mismo, pero en una máquina real.
-
-- [ ] Instancia EC2 con **16 GB de RAM y 4 vCPU** (el pico medido es ~10 GB; una de 8 GB no alcanza) y disco EBS para los volúmenes.
-- [ ] Acceso **solo por SSH con llave**; el security group sin puertos abiertos a internet más que el 22, y de preferencia solo para tu IP.
-- [ ] Clonar el repo, copiar el `.env` por un canal seguro (nunca por git) y `make up`.
-- [ ] Ver las interfaces con **túneles SSH** en lugar de abrir puertos: `ssh -L 8080:127.0.0.1:8080 -L 3000:127.0.0.1:3000 ubuntu@<ip>`.
-- [ ] **Apagar la instancia cuando no se use**: se cobra por hora encendida (el disco EBS se cobra aunque esté apagada).
-- [ ] Con el stack corriendo 24/7, vigilar el crecimiento del lake: el DAG `lake_maintenance` ya hace `OPTIMIZE` + `VACUUM` cada semana.
-
----
-
-# Parte 2 · Servicios administrados de AWS (plan)
-
-Cuando cada pieza esté dominada en la VM, se reemplaza una por una por su servicio administrado, para entender **qué problema resuelve cada uno** y cuánto cuesta. La lógica (el producer, `ingest_bronze.py`, los modelos de dbt y los DAGs) se mantiene; cambian la infraestructura y la configuración.
-
-| Pieza local | Candidato administrado | Qué cambia |
-|---|---|---|
-| SeaweedFS | **Amazon S3** | `s3a://lake` pasa a un bucket real, con permisos por IAM en lugar de llaves en el `.env` |
-| Metastore Derby del Thrift Server | **AWS Glue Data Catalog** | El catálogo de tablas deja de vivir en un volumen |
-| Kafka | **Amazon MSK** (o MSK Serverless) | Sin administrar brokers ni KRaft |
-| Spark standalone | **EMR Serverless** o **AWS Glue** | Sin clúster encendido todo el tiempo: se paga por job |
-| Spark Thrift Server (motor SQL de dbt y Metabase) | Por definir: **Amazon Athena** o EMR | Implica revisar el adaptador de dbt y la conexión de Metabase |
-| Airflow | **Amazon MWAA** | Sin administrar scheduler, apiserver ni Postgres de Airflow |
-| PostgreSQL | **Amazon RDS** | Respaldos y parches administrados |
-| Metabase | Metabase en **ECS/Fargate**, o **Amazon QuickSight** | |
-| Secretos del `.env` | **AWS Secrets Manager** | |
-
-Pendientes de la migración: el costo de cada servicio frente a la VM, la red (VPC, subredes privadas) y la infraestructura como código.
-
----
+| Sesión | Pedidos | Bronze | Silver y gold | Notas |
+|---|---|---|---|---|
+| Día 1 (10 dic 2026) | 50,000 | 50,739 | 49,231 | Duplicados y montos negativos descartados; job en verde por llegada de archivos; MSK encendido unos 40 minutos |
 
 ## Estructura del repo
 
 ```text
 orders-pipeline/
-├── docker-compose.yml        # Todos los servicios, con límites de memoria; perfiles bi y ui
-├── .env.example              # Variables de ejemplo; el .env real no se sube
-├── Makefile                  # Comandos de operación
-├── producer/                 # Pedidos falsos con Faker hacia Kafka
-├── spark/
-│   ├── Dockerfile            # Spark 3.5.9 con los jars de Delta, Kafka y S3
-│   ├── conf/spark-defaults.conf
-│   ├── jobs/ingest_bronze.py # Kafka -> bronze (availableNow + checkpoint)
-│   └── sql/register_tables.sql
+├── Makefile                    # Comandos; carga el .env
+├── .env.example                # Variables de ejemplo; el .env real no se sube
+├── producer/
+│   ├── producer.py             # Pedidos falsos con Faker (Kafka local o MSK con IAM)
+│   ├── lambda_handler.py       # Entrada de la Lambda: crea el topic y publica N pedidos
+│   └── requirements-lambda.txt
+├── spark/jobs/ingest_bronze.py # Auto Loader: landing/orders/ -> bronze.orders_raw
 ├── dbt/
-│   ├── models/silver/        # stg_orders (incremental, merge)
-│   ├── models/gold/          # fct_sales_daily, fct_sales_by_city, dim_products
-│   ├── macros/               # seeds Delta, nombres de esquema, mantenimiento del lake
-│   ├── seeds/products.csv
-│   └── tests/
-├── airflow/
-│   ├── Dockerfile            # Airflow 3.4 + Java 17 + Spark 3.5.9 + dbt en su propio venv
-│   ├── dags/                 # orders_hourly, lake_maintenance, dbt_build
-│   └── plugins/pipeline_alerts.py
-├── scripts/peak-mem.sh       # Medición del pico de memoria
-├── imgs/                     # Capturas del README
-└── .github/workflows/ci.yml  # Trivy, compose, dbt, sqlfluff y prueba de humo
+│   ├── profiles.yml            # Perfil de Databricks (variables del .env)
+│   ├── models/silver/          # stg_orders (incremental, merge)
+│   ├── models/gold/            # fct_sales_daily, fct_sales_by_city, dim_products
+│   ├── macros/ · seeds/ · tests/
+├── infra/
+│   ├── base/                   # S3, KMS, IAM, VPC, Budgets
+│   ├── session/                # MSK Serverless, Firehose, Lambda, workflow
+│   │   └── workflows/orders_aws.yaml.tftpl
+│   └── databricks/             # Unity Catalog, warehouse y job
+└── .github/workflows/ci.yml    # Trivy, OpenTofu, dbt y sqlfluff
 ```
+
+`docker-compose.yml`, `airflow/`, `spark/Dockerfile` e `imgs/` vienen de la versión local y no se usan en esta rama; la versión completa y documentada está en `local`.

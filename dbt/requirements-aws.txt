@@ -1,0 +1,4 @@
+# dbt para el target aws (Databricks). Va aparte de requirements.txt porque
+# dbt-databricks 1.13 pide dbt-spark<1.11 y el target local fija dbt-spark 1.11.1.
+dbt-core==1.11.17
+dbt-databricks==1.13.1

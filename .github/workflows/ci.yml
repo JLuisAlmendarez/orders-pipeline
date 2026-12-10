@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [aws, local]
   pull_request:
 
 permissions:

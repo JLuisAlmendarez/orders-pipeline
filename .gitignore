@@ -14,6 +14,14 @@ dbt/logs-airflow/
 dbt/dbt_packages/
 dbt/.user.yml
 
+# OpenTofu: estado, proveedores descargados y valores propios (correo, etc.)
+infra/**/.terraform/
+infra/**/*.tfstate
+infra/**/*.tfstate.*
+infra/**/*.tfvars
+infra/**/*.tfplan
+!infra/**/*.tfvars.example
+
 # Airflow
 airflow/logs/
 airflow/config/airflow.cfg

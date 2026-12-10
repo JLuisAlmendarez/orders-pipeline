@@ -72,6 +72,38 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
 
+  # Revisa el código de OpenTofu de infra/ sin conectarse a AWS:
+  #   tofu fmt -check: formato estándar.
+  #   tofu validate:   sintaxis, tipos y referencias (init sin backend, solo baja los proveedores).
+  # Trivy (job trivy-repo) revisa la configuración de seguridad de infra/.
+  tofu-checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [infra/base]
+    steps:
+      - name: Descargar el repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Instalar OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+
+      - name: tofu fmt -check
+        run: tofu fmt -check -recursive -diff
+        working-directory: ${{ matrix.stack }}
+
+      - name: tofu validate
+        working-directory: ${{ matrix.stack }}
+        run: |
+          tofu init -backend=false -input=false
+          tofu validate
+
   # Revisa el proyecto dbt sin conectarse a Databricks:
   #   dbt parse: que los modelos, refs, sources, tests y YAML sean válidos.
   #   sqlfluff:  estilo y errores comunes del SQL, según las reglas de .sqlfluff.

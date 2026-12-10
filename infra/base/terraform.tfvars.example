@@ -1,0 +1,6 @@
+# Copia este archivo como terraform.tfvars (no se sube a git) y pon tus valores.
+budget_email = "tu-correo@example.com"
+
+# Opcionales (estos son los valores por defecto):
+# region           = "us-east-1"
+# budget_limit_usd = 10

@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up aws-load aws-run kafka-down aws-down aws-check
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down dbx-plan dbx-up dbx-down aws-plan aws-up aws-load aws-run kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -94,6 +94,7 @@ TOFU       ?= tofu
 AWS_REGION ?= us-east-1
 BASE       := infra/base
 SESSION    := infra/session
+DATABRICKS := infra/databricks
 
 ## AWS: arma build/producer-lambda.zip (código + dependencias para Lambda python3.12 x86_64)
 ## Corre en un contenedor para bajar las ruedas de Linux correctas, sin instalar nada en tu máquina.
@@ -125,6 +126,21 @@ base-up:
 ## AWS: BORRA infra/base. El bucket debe estar vacío; normalmente nunca se usa
 base-down:
 	$(TOFU) -chdir=$(BASE) destroy
+
+## Databricks: muestra qué cambiaría en infra/databricks (necesita DATABRICKS_HOST y DATABRICKS_TOKEN en .env)
+dbx-plan:
+	$(TOFU) -chdir=$(DATABRICKS) init -input=false
+	$(TOFU) -chdir=$(DATABRICKS) plan
+
+## Databricks: crea el acceso al bucket, el catálogo orders y el SQL warehouse de dbt
+dbx-up:
+	$(TOFU) -chdir=$(DATABRICKS) init -input=false
+	$(TOFU) -chdir=$(DATABRICKS) apply
+	@echo "Pon en .env: DATABRICKS_HTTP_PATH=$$($(TOFU) -chdir=$(DATABRICKS) output -raw warehouse_http_path)"
+
+## Databricks: BORRA el catálogo orders (con sus tablas), el warehouse y el acceso al bucket
+dbx-down:
+	$(TOFU) -chdir=$(DATABRICKS) destroy
 
 ## AWS: muestra qué crearía infra/session, sin tocar nada (arma antes el zip de la Lambda)
 aws-plan: lambda-package

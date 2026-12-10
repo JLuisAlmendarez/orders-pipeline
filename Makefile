@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance base-plan base-up base-down aws-plan aws-up kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -73,3 +73,65 @@ bi-down:
 ## Solo revisar sin cambiar nada: make lake-maintenance ARGS="--args '{dry_run: true}'"
 lake-maintenance:
 	cd dbt && DBT_PROFILES_DIR=. ../.venv/bin/dbt run-operation maintain_delta_tables $(ARGS)
+
+# ---------------------------------------------------------------------------
+# AWS con OpenTofu
+#
+#   infra/base     se queda siempre (centavos al mes): bucket, KMS, VPC, IAM, Budgets
+#   infra/session  se crea y se destruye en cada sesión: MSK Serverless, Firehose, Lambda
+#
+# Ningún comando usa -auto-approve: tofu muestra el plan y pide escribir "yes".
+# Revisa siempre el plan antes de aprobar.
+# Usa tus credenciales de AWS normales (aws configure / AWS_PROFILE).
+# ---------------------------------------------------------------------------
+
+TOFU       ?= tofu
+AWS_REGION ?= us-east-1
+BASE       := infra/base
+SESSION    := infra/session
+
+## AWS: muestra qué cambiaría en infra/base, sin tocar nada
+base-plan:
+	$(TOFU) -chdir=$(BASE) init -input=false
+	$(TOFU) -chdir=$(BASE) plan
+
+## AWS: crea o actualiza infra/base (una sola vez, o cuando cambie)
+base-up:
+	$(TOFU) -chdir=$(BASE) init -input=false
+	$(TOFU) -chdir=$(BASE) apply
+
+## AWS: BORRA infra/base. El bucket debe estar vacío; normalmente nunca se usa
+base-down:
+	$(TOFU) -chdir=$(BASE) destroy
+
+## AWS: muestra qué crearía infra/session, sin tocar nada
+aws-plan:
+	$(TOFU) -chdir=$(SESSION) init -input=false
+	$(TOFU) -chdir=$(SESSION) plan
+
+## AWS: empieza una sesión: crea MSK Serverless, Firehose y la Lambda (MSK tarda unos minutos)
+aws-up:
+	$(TOFU) -chdir=$(SESSION) init -input=false
+	$(TOFU) -chdir=$(SESSION) apply
+
+## AWS: apaga MSK y Firehose apenas los pedidos están en S3; Databricks sigue sin ellos
+kafka-down:
+	$(TOFU) -chdir=$(SESSION) destroy \
+		-target=aws_kinesis_firehose_delivery_stream.orders \
+		-target=aws_msk_serverless_cluster.main
+
+## AWS: termina la sesión: destruye todo infra/session y revisa que no quede nada cobrando
+aws-down:
+	$(TOFU) -chdir=$(SESSION) destroy
+	$(MAKE) aws-check
+
+## AWS: falla si queda algún clúster de MSK o stream de Firehose en la región
+aws-check:
+	@clusters=$$(aws kafka list-clusters-v2 --region $(AWS_REGION) --query 'length(ClusterInfoList)' --output text) && \
+	streams=$$(aws firehose list-delivery-streams --region $(AWS_REGION) --query 'length(DeliveryStreamNames)' --output text) || { \
+		echo "No pude consultar AWS. Si usas SSO, corre: aws sso login"; exit 1; }; \
+	echo "En $(AWS_REGION): $$clusters clústeres de MSK, $$streams streams de Firehose"; \
+	if [ "$$clusters" != "0" ] || [ "$$streams" != "0" ]; then \
+		echo "Todavía hay recursos que cobran por hora. Revisa la consola de AWS."; exit 1; \
+	fi; \
+	echo "Nada de MSK ni Firehose encendido."

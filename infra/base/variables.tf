@@ -17,7 +17,7 @@ variable "budget_limit_usd" {
 }
 
 variable "budget_email" {
-  description = "Correo que recibe los avisos de AWS Budgets. Va en terraform.tfvars, que no se sube a git."
+  description = "Correo que recibe los avisos de AWS Budgets. Va en el .env como TF_VAR_budget_email; el Makefile lo carga."
   type        = string
 
   validation {

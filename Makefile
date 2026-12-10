@@ -1,3 +1,8 @@
+# Carga el .env (si existe) y pasa sus variables a todos los comandos: dbt (DATABRICKS_*),
+# tofu (TF_VAR_*) y aws. Los secretos viven ahí; el .env nunca se sube al repo.
+-include .env
+export
+
 .PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance base-plan base-up base-down aws-plan aws-up kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano

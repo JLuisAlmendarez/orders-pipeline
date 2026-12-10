@@ -2,11 +2,11 @@ version: 2
 
 sources:
   - name: bronze
-    description: Datos crudos tal como los escribe ingest_bronze.py desde Kafka.
+    description: Datos crudos tal como los escribe Auto Loader desde los archivos de Firehose en S3.
     schema: bronze
     tables:
       - name: orders_raw
-        description: Un mensaje de Kafka por fila; el pedido viene completo en raw_json.
+        description: Un pedido por fila; viene completo en raw_json, con el archivo de origen en source_file.
         loaded_at_field: ingested_at
         freshness:
           warn_after: {count: 2, period: hour}

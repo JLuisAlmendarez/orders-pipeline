@@ -13,11 +13,6 @@ exclude_rules = AM04, ST06, RF03, RF06
 
 [sqlfluff:templater:jinja]
 apply_dbt_builtins = True
-
-# sqlfluff no conoce `target`: simula el target local (es_databricks() vacío = falso).
-[sqlfluff:templater:jinja:macros]
-es_databricks = {% macro es_databricks() %}{% endmacro %}
-
 [sqlfluff:indentation]
 tab_space_size = 4
 

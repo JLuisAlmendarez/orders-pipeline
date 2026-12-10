@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
+.PHONY: up down reset logs ps stats load buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -23,6 +23,12 @@ ps:
 ## Memoria y CPU que usa cada contenedor
 stats:
 	docker stats --no-stream
+
+## Manda N pedidos de golpe en un contenedor aparte; el producer continuo sigue corriendo.
+## Ejemplo: make load N=50000
+N ?= 50000
+load:
+	docker compose run --rm --no-deps --build -e COUNT=$(N) producer
 
 ## Lista los buckets del S3 local
 buckets:

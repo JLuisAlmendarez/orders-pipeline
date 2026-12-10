@@ -17,6 +17,10 @@ Variables de entorno:
   BAD_DATA_RATE       fracción de pedidos con datos malos (por defecto 0.03)
   COUNT               pedidos a mandar en modo por lotes (vacío = modo continuo)
   FLUSH_TIMEOUT       segundos de espera de confirmaciones al final del lote (por defecto 120)
+  KAFKA_AUTH          none (Kafka local, por defecto) o iam (MSK con autenticación IAM)
+  AWS_REGION          región de MSK cuando KAFKA_AUTH=iam (por defecto us-east-1)
+
+En AWS lo corre lambda_handler.py, que reutiliza kafka_config() y run_batch().
 """
 
 import argparse
@@ -41,6 +45,8 @@ TOPIC = os.getenv("TOPIC", "orders")
 EVENTS_PER_SECOND = float(os.getenv("EVENTS_PER_SECOND", "2"))
 BAD_DATA_RATE = float(os.getenv("BAD_DATA_RATE", "0.03"))
 FLUSH_TIMEOUT = float(os.getenv("FLUSH_TIMEOUT", "120"))
+KAFKA_AUTH = os.getenv("KAFKA_AUTH", "none")
+AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 
 # Catálogo fijo: más adelante será la dimensión dim_products en gold.
 PRODUCTS = [
@@ -134,16 +140,90 @@ def parse_count() -> int | None:
     return count
 
 
+def connection_config() -> dict:
+    """Conexión a Kafka: sin autenticación en local, o IAM por OAUTHBEARER en MSK."""
+    conf = {"bootstrap.servers": BOOTSTRAP}
+    if KAFKA_AUTH == "iam":
+        # Solo se importa en AWS: firma un token con las credenciales del rol, sin llamar a la red.
+        from aws_msk_iam_sasl_signer import MSKAuthTokenProvider
+
+        def oauth_cb(_config):
+            token, expiry_ms = MSKAuthTokenProvider.generate_auth_token(AWS_REGION)
+            return token, expiry_ms / 1000
+
+        conf.update(
+            {
+                "security.protocol": "SASL_SSL",
+                "sasl.mechanism": "OAUTHBEARER",
+                "oauth_cb": oauth_cb,
+            }
+        )
+    elif KAFKA_AUTH != "none":
+        raise ValueError(f"KAFKA_AUTH debe ser none o iam, no {KAFKA_AUTH!r}")
+    return conf
+
+
+def kafka_config() -> dict:
+    """Configuración completa del productor."""
+    return {
+        **connection_config(),
+        "acks": "all",               # el broker confirma solo cuando el mensaje está guardado
+        "enable.idempotence": True,  # evita duplicados si el productor reintenta
+        "linger.ms": 50,             # junta mensajes en lotes pequeños
+    }
+
+
+def run_batch(producer: Producer, count: int, keep_running=lambda: True) -> dict:
+    """Manda `count` pedidos sin pausa y espera las confirmaciones.
+
+    Devuelve un resumen; `ok` es falso si faltaron pedidos o algún mensaje no se confirmó.
+    `keep_running` permite cortar antes (una señal, o la Lambda a punto de agotar su tiempo).
+    """
+    global failed_deliveries
+    failed_deliveries = 0
+    last_order = None
+    orders = 0
+    sent = 0
+    started = time.monotonic()
+    while orders < count and keep_running():
+        order = make_order()
+        for event in maybe_break(order, last_order):
+            send(producer, event)
+            sent += 1
+        last_order = order
+        orders += 1
+        producer.poll(0)  # atiende las confirmaciones pendientes
+        if orders % 10000 == 0:
+            log.info("%s de %s pedidos encolados", orders, count)
+
+    remaining = producer.flush(FLUSH_TIMEOUT)
+    result = {
+        "orders": orders,
+        "messages": sent,
+        "unconfirmed": remaining,
+        "failed": failed_deliveries,
+        "seconds": round(time.monotonic() - started, 1),
+    }
+    result["ok"] = orders == count and remaining == 0 and failed_deliveries == 0
+    return result
+
+
+def run_continuous(producer: Producer, keep_running) -> None:
+    """Manda EVENTS_PER_SECOND pedidos por segundo hasta que keep_running() sea falso."""
+    last_order = None
+    while keep_running():
+        order = make_order()
+        for event in maybe_break(order, last_order):
+            send(producer, event)
+        last_order = order
+        producer.poll(0)
+        time.sleep(1 / EVENTS_PER_SECOND)
+    producer.flush(10)
+
+
 def main() -> None:
     count = parse_count()
-    producer = Producer(
-        {
-            "bootstrap.servers": BOOTSTRAP,
-            "acks": "all",               # el broker confirma solo cuando el mensaje está guardado
-            "enable.idempotence": True,  # evita duplicados si el productor reintenta
-            "linger.ms": 50,             # junta mensajes en lotes pequeños
-        }
-    )
+    producer = Producer(kafka_config())
 
     running = True
 
@@ -157,35 +237,17 @@ def main() -> None:
 
     if count is None:
         log.info("Modo continuo: %.1f pedidos por segundo a %s en %s", EVENTS_PER_SECOND, TOPIC, BOOTSTRAP)
-    else:
-        log.info("Modo por lotes: %s pedidos a %s en %s", count, TOPIC, BOOTSTRAP)
+        run_continuous(producer, lambda: running)
+        log.info("Listo: productor continuo detenido")
+        return
 
-    last_order = None
-    orders = 0
-    sent = 0
-    started = time.monotonic()
-    while running and (count is None or orders < count):
-        order = make_order()
-        for event in maybe_break(order, last_order):
-            send(producer, event)
-            sent += 1
-        last_order = order
-        orders += 1
-        producer.poll(0)  # atiende las confirmaciones pendientes
-        if count is None:
-            time.sleep(1 / EVENTS_PER_SECOND)
-        elif orders % 10000 == 0:
-            log.info("%s de %s pedidos encolados", orders, count)
-
-    timeout = 10 if count is None else FLUSH_TIMEOUT
-    remaining = producer.flush(timeout)
-    elapsed = time.monotonic() - started
+    log.info("Modo por lotes: %s pedidos a %s en %s", count, TOPIC, BOOTSTRAP)
+    result = run_batch(producer, count, lambda: running)
     log.info(
         "Listo: %s pedidos, %s mensajes enviados en %.1f s; %s sin confirmar, %s con error",
-        orders, sent, elapsed, remaining, failed_deliveries,
+        result["orders"], result["messages"], result["seconds"], result["unconfirmed"], result["failed"],
     )
-
-    if count is not None and (remaining > 0 or failed_deliveries > 0 or orders < count):
+    if not result["ok"]:
         log.error("El lote no terminó completo")
         sys.exit(1)
 

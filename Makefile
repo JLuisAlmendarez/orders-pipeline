@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance base-plan base-up base-down aws-plan aws-up kafka-down aws-down aws-check
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance lambda-package base-plan base-up base-down aws-plan aws-up kafka-down aws-down aws-check
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -94,6 +94,23 @@ TOFU       ?= tofu
 AWS_REGION ?= us-east-1
 BASE       := infra/base
 SESSION    := infra/session
+
+## AWS: arma build/producer-lambda.zip (código + dependencias para Lambda python3.12 x86_64)
+## Corre en un contenedor para bajar las ruedas de Linux correctas, sin instalar nada en tu máquina.
+## manylinux_2_28: confluent-kafka solo publica esas ruedas; el runtime python3.12 (Amazon Linux 2023) las acepta.
+LAMBDA_ZIP := build/producer-lambda.zip
+lambda-package:
+	rm -rf build/lambda $(LAMBDA_ZIP)
+	mkdir -p build/lambda
+	docker run --rm --user $$(id -u):$$(id -g) -e HOME=/tmp \
+		-v $(CURDIR)/producer:/src:ro -v $(CURDIR)/build:/build python:3.12-slim sh -c '\
+		pip install --quiet --no-cache-dir --disable-pip-version-check \
+			--platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
+			--implementation cp --python-version 3.12 --only-binary=:all: \
+			--target /build/lambda -r /src/requirements-lambda.txt && \
+		cp /src/producer.py /src/lambda_handler.py /build/lambda/ && \
+		cd /build/lambda && python -m zipfile -c /build/producer-lambda.zip .'
+	@ls -lh $(LAMBDA_ZIP)
 
 ## AWS: muestra qué cambiaría en infra/base, sin tocar nada
 base-plan:

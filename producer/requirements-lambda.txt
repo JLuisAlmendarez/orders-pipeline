@@ -1,0 +1,4 @@
+# Dependencias de la Lambda del producer (runtime python3.12, x86_64).
+# Las mismas del contenedor local más el firmador de tokens IAM para MSK.
+-r requirements.txt
+aws-msk-iam-sasl-signer-python==1.0.2

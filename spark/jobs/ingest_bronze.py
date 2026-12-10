@@ -1,62 +1,71 @@
-"""Capa bronze: copia los pedidos crudos de Kafka a una tabla Delta en S3.
+"""Capa bronze en Databricks: copia los pedidos que Firehose deja en S3 a una tabla Delta.
 
-Lee el topic `orders` con Structured Streaming y trigger `availableNow`:
-procesa todo lo que llegó desde la corrida anterior y termina.
-El checkpoint guarda los offsets leídos, así que cada corrida retoma donde se quedó
-la anterior y no duplica pedidos.
+Corre como tarea de un job de Databricks (cómputo serverless), disparada cuando
+llegan archivos nuevos a landing/orders/.
 
-No transforma nada: guarda el JSON tal cual más los metadatos de Kafka.
-Limpiar y tipar es trabajo de la capa silver (dbt).
+Lee con Auto Loader (cloudFiles) y trigger `availableNow`: procesa todos los archivos
+que llegaron desde la corrida anterior y termina. El checkpoint en S3 recuerda qué
+archivos ya se leyeron, así que cada corrida retoma donde se quedó y no duplica pedidos.
+
+Firehose escribe un pedido JSON por línea (con el delimitador de nueva línea activado).
+Se leen como texto, sin abrir el JSON: una línea = una fila con el pedido tal cual en
+`raw_json`. Así los pedidos malos también llegan a bronze, y limpiarlos es trabajo de
+silver (dbt). Auto Loader crea la tabla en Unity Catalog si no existe.
+
+Parámetros (argumentos del job):
+  --landing     carpeta de S3 donde escribe Firehose, p. ej. s3://mi-bucket/landing/orders/
+  --checkpoint  carpeta de S3 para el checkpoint, p. ej. s3://mi-bucket/checkpoints/ingest_bronze/
+  --table       tabla destino en Unity Catalog (por defecto orders.bronze.orders_raw)
 """
 
-import os
+import argparse
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
-BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:9092")
-TOPIC = os.getenv("TOPIC", "orders")
-BRONZE_PATH = os.getenv("BRONZE_PATH", "s3a://lake/bronze/orders_raw")
-CHECKPOINT_PATH = os.getenv("CHECKPOINT_PATH", "s3a://lake/checkpoints/ingest_bronze")
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Auto Loader: landing/orders/ -> bronze.orders_raw")
+    parser.add_argument("--landing", required=True, help="carpeta de S3 con los archivos de Firehose")
+    parser.add_argument("--checkpoint", required=True, help="carpeta de S3 para el checkpoint")
+    parser.add_argument("--table", default="orders.bronze.orders_raw",
+                        help="tabla destino como catalogo.esquema.tabla")
+    return parser.parse_args()
 
 
 def main() -> None:
-    spark = SparkSession.builder.appName("ingest_bronze").getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
+    args = parse_args()
+    catalog, schema, _ = args.table.split(".")
+
+    spark = SparkSession.builder.getOrCreate()
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{schema}")
 
     raw = (
-        spark.readStream.format("kafka")
-        .option("kafka.bootstrap.servers", BOOTSTRAP)
-        .option("subscribe", TOPIC)
-        # Primera corrida: desde el inicio del topic. Después manda el checkpoint.
-        .option("startingOffsets", "earliest")
-        # Si Kafka ya borró offsets que el checkpoint esperaba, sigue en vez de fallar.
-        .option("failOnDataLoss", "false")
-        .load()
+        spark.readStream.format("cloudFiles")
+        # text: cada línea llega como una columna `value`, sin interpretar el JSON.
+        .option("cloudFiles.format", "text")
+        .load(args.landing)
     )
 
-    bronze = raw.select(
-        F.col("key").cast("string").alias("kafka_key"),
-        F.col("value").cast("string").alias("raw_json"),
-        F.col("topic"),
-        F.col("partition"),
-        F.col("offset"),
-        F.col("timestamp").alias("kafka_timestamp"),
-        F.current_timestamp().alias("ingested_at"),
+    bronze = (
+        raw.where(F.length(F.trim(F.col("value"))) > 0)  # líneas vacías al final de un archivo
+        .select(
+            F.col("value").alias("raw_json"),
+            F.col("_metadata.file_path").alias("source_file"),
+            F.current_timestamp().alias("ingested_at"),
+        )
     )
 
     query = (
-        bronze.writeStream.format("delta")
-        .outputMode("append")
-        .option("checkpointLocation", CHECKPOINT_PATH)
+        bronze.writeStream
+        .option("checkpointLocation", args.checkpoint)
         .trigger(availableNow=True)
-        .start(BRONZE_PATH)
+        .toTable(args.table)
     )
     query.awaitTermination()
 
-    total = spark.read.format("delta").load(BRONZE_PATH).count()
-    print(f"Corrida terminada. Filas totales en bronze: {total}")
-    spark.stop()
+    total = spark.table(args.table).count()
+    print(f"Corrida terminada. Filas totales en {args.table}: {total}")
 
 
 if __name__ == "__main__":

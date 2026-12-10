@@ -1,4 +1,4 @@
-.PHONY: up down reset logs ps stats load buckets ingest bronze-count register beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
+.PHONY: up down reset logs ps stats load buckets beeline dbt-install dbt-seed dbt-build dbt-freshness dbt-lint bi-up bi-down lake-maintenance
 
 ## Levanta todos los servicios en segundo plano
 up:
@@ -33,18 +33,6 @@ load:
 ## Lista los buckets del S3 local
 buckets:
 	docker compose exec seaweedfs sh -c 'echo "s3.bucket.list" | weed shell -master=localhost:9333'
-
-## Fase 3: corre la ingesta de Kafka a bronze en el clúster de Spark
-ingest:
-	docker compose exec spark-master /opt/spark/bin/spark-submit /opt/spark/jobs/ingest_bronze.py
-
-## Fase 3: cuenta las filas de la tabla bronze
-bronze-count:
-	docker compose exec spark-master /opt/spark/bin/spark-sql -e "SELECT count(*) AS filas FROM delta.\`s3a://lake/bronze/orders_raw\`"
-
-## Fase 3: registra bronze.orders_raw en el catálogo del Thrift Server
-register:
-	docker compose exec spark-thrift /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000 -f /opt/spark/sql/register_tables.sql
 
 ## Fase 3: abre una consola SQL conectada al Thrift Server (sal con !quit)
 beeline:

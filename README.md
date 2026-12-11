@@ -156,6 +156,10 @@ El job de Databricks arranca solo por la llegada de archivos y corre bronze y db
 
 ![Catálogo orders en Unity Catalog con los esquemas bronze, silver, gold y ref](imgs/aws/catalogo.png)
 
+Unity Catalog registra el linaje solo, de punta a punta: de los archivos en S3 a bronze (Auto Loader), a silver y a las tablas de gold (dbt):
+
+![Linaje de fct_sales_daily: S3, orders_raw, stg_orders y las tablas de gold](imgs/aws/linaje.png)
+
 ## Comandos
 
 | Comando | Qué hace |

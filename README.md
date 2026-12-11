@@ -11,7 +11,9 @@ Es un proyecto de portafolio para aprender a administrar cada pieza. Empezó 100
 | **Local** (Docker Compose: Kafka, Spark, Delta, Airflow, Metabase) | ✅ Terminada, rama `local` |
 | **AWS + Databricks**, fase 0: infraestructura base y Databricks | ✅ Terminada |
 | **AWS + Databricks**, día 1: primeros 50,000 pedidos | ✅ Terminada |
-| **AWS + Databricks**, día 2: otros 50,000 pedidos y comparación de días | 🔜 Siguiente |
+| **AWS + Databricks**, día 2: otra carga y comparación de días | ✅ Terminada |
+
+![Dashboard de ventas en Databricks SQL con los dos días de carga](imgs/aws/dashboard.png)
 
 ## Arquitectura
 
@@ -38,6 +40,10 @@ flowchart LR
 - **S3 → bronze:** el job de Databricks se dispara solo cuando llegan archivos. `spark/jobs/ingest_bronze.py` corre Auto Loader con `availableNow`: procesa lo nuevo y termina; el checkpoint evita leer dos veces el mismo archivo.
 - **bronze → silver → gold:** `dbt build` en el SQL warehouse. `stg_orders` (incremental, `merge`) tipa columnas, descarta montos inválidos y deduplica por `order_id`. Gold corta el día en **hora de México**; todo lo anterior está en UTC.
 - **Orquestación:** el workflow `orders_aws` invoca la Lambda y espera con un sensor a que Firehose deje archivos del día. Databricks no depende del workflow: su trigger es la llegada de archivos.
+
+![MSK Serverless activo, con el stream de Firehose conectado y destino S3](imgs/aws/msk.png)
+
+![Configuración de Firehose: bucket, prefijo landing/orders/ y búfer de 60 segundos](imgs/aws/firehose.png)
 
 ## Stack
 
@@ -126,6 +132,30 @@ Entre `aws-run` y `aws-down`:
 
 `aws-down` detiene primero las corridas del workflow que sigan activas, porque AWS no deja borrar un workflow con corridas en curso.
 
+**Así se ve una sesión (día 2):**
+
+`make aws-up` crea los 11 recursos de `infra/session`:
+
+![Salida de make aws-up](imgs/aws/aws-up.png)
+
+El workflow corre `produce_orders` y luego `wait_landing`, en la interfaz de Airflow de MWAA Serverless:
+
+![Corrida del workflow en MWAA Serverless con las dos tareas en success](imgs/aws/workflow.png)
+
+La Lambda publica 60,000 pedidos (60,904 mensajes con los duplicados) en 13 segundos, todos confirmados:
+
+![Log de la Lambda en CloudWatch con el resultado de la carga](imgs/aws/lambda-log.png)
+
+Firehose deja los archivos en la carpeta de la hora UTC:
+
+![Archivos de Firehose en S3, landing/orders/2026/12/11/17/](imgs/aws/s3-landing.png)
+
+El job de Databricks arranca solo por la llegada de archivos y corre bronze y dbt:
+
+![Corridas del job de Databricks disparadas por llegada de archivos](imgs/aws/databricks-job.png)
+
+![Catálogo orders en Unity Catalog con los esquemas bronze, silver, gold y ref](imgs/aws/catalogo.png)
+
 ## Comandos
 
 | Comando | Qué hace |
@@ -167,11 +197,20 @@ GitHub Actions corre en cada push a `aws` y `local` y en cada pull request, con 
 
 La prueba de punta a punta es la propia sesión en AWS.
 
+![Jobs del CI en verde](imgs/aws/ci.png)
+
 ## Resultados
 
 | Sesión | Pedidos | Bronze | Silver y gold | Notas |
 |---|---|---|---|---|
 | Día 1 (10 dic 2026) | 50,000 | 50,739 | 49,231 | Duplicados y montos negativos descartados; job en verde por llegada de archivos; MSK encendido unos 40 minutos |
+| Día 2 (11 dic 2026) | 60,000 | 60,904 | 59,076 | Workflow completo en verde (el sensor corregido detectó los archivos); MSK encendido unos 30 minutos |
+
+En gold, `fct_sales_daily` corta el día en hora de México, así que cada carga queda en su propio día y el dashboard los compara.
+
+**Costo en AWS de las dos sesiones: 0.50 USD**, el 5 % del presupuesto mensual de 10 USD. No incluye Databricks, que corrió en la prueba gratuita.
+
+![Presupuesto de AWS Budgets: 0.50 USD usados de 10 USD](imgs/aws/budget.png)
 
 ## Estructura del repo
 
@@ -197,4 +236,4 @@ orders-pipeline/
 └── .github/workflows/ci.yml    # Trivy, OpenTofu, dbt y sqlfluff
 ```
 
-`docker-compose.yml`, `airflow/`, `spark/Dockerfile` e `imgs/` vienen de la versión local y no se usan en esta rama; la versión completa y documentada está en `local`.
+Las capturas de esta rama están en `imgs/aws/`. `docker-compose.yml`, `airflow/`, `spark/Dockerfile` y el resto de `imgs/` vienen de la versión local y no se usan en esta rama; la versión completa y documentada está en `local`.

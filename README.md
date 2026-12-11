@@ -208,7 +208,7 @@ La prueba de punta a punta es la propia sesión en AWS.
 | Sesión | Pedidos | Bronze | Silver y gold | Notas |
 |---|---|---|---|---|
 | Día 1 (10 dic 2026) | 50,000 | 50,739 | 49,231 | Duplicados y montos negativos descartados; job en verde por llegada de archivos; MSK encendido unos 40 minutos |
-| Día 2 (11 dic 2026) | 60,000 | 60,904 | 59,076 | Workflow completo en verde (el sensor corregido detectó los archivos); MSK encendido unos 30 minutos |
+| Día 2 (11 dic 2026) | 60,000 | 60,904 | 59,076 | Workflow completo en verde; MSK encendido unos 30 minutos |
 
 En gold, `fct_sales_daily` corta el día en hora de México, así que cada carga queda en su propio día y el dashboard los compara.
 

@@ -51,6 +51,10 @@ resource "databricks_external_location" "lake" {
   credential_name = databricks_storage_credential.lake.name
   comment         = "Todo el bucket: landing/, checkpoints/ y las tablas del catálogo"
 
+  # Unity Catalog guarda 7 días las tablas borradas (para UNDROP) y no deja borrar la ubicación
+  # mientras existan. Al desmontar, sus archivos se van al vaciar el bucket.
+  force_destroy = true
+
   depends_on = [time_sleep.iam]
 }
 

@@ -4,15 +4,6 @@
 
 Pipeline de datos de una tienda en línea, de punta a punta en la nube: una **Lambda** genera pedidos, **MSK Serverless** (Kafka) los recibe, **Firehose** los deja en **S3**, y **Databricks** los sube por capas (bronze, silver, gold) con Auto Loader y **dbt**. **MWAA Serverless** (Airflow) orquesta la carga, y toda la infraestructura se escribe con **OpenTofu**.
 
-Es un proyecto de portafolio para aprender a administrar cada pieza. Empezó 100 % local con Docker Compose; esa versión sigue intacta en la rama [`local`](https://github.com/JLuisAlmendarez/orders-pipeline/tree/local). Esta rama, `aws`, es solo nube.
-
-| Etapa | Estado |
-|---|---|
-| **Local** (Docker Compose: Kafka, Spark, Delta, Airflow, Metabase) | ✅ Terminada, rama `local` |
-| **AWS + Databricks**, fase 0: infraestructura base y Databricks | ✅ Terminada |
-| **AWS + Databricks**, día 1: primeros 50,000 pedidos | ✅ Terminada |
-| **AWS + Databricks**, día 2: otra carga y comparación de días | ✅ Terminada |
-
 ![Dashboard de ventas en Databricks SQL con los dos días de carga](imgs/aws/dashboard.png)
 
 ## Arquitectura

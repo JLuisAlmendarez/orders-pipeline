@@ -4,17 +4,7 @@
 
 Pipeline de datos de una tienda en línea, de punta a punta: un productor genera pedidos, **Kafka** los recibe, **Spark** los escribe en un lake **Delta** por capas (bronze, silver, gold), **dbt** los limpia, modela y prueba, **Airflow** orquesta todo cada hora y **Metabase** muestra el resultado.
 
-Es un proyecto de portafolio para **aprender a administrar cada herramienta**, por eso empieza 100 % local con Docker Compose, sin costos de nube, y crece en etapas hacia AWS.
-
-| Etapa | Estado |
-|---|---|
-| **Parte 1 · Local** (Docker Compose) | ✅ Terminada |
-| **Parte 1 · VM en AWS** (el mismo compose en un servidor) | 🔜 Siguiente |
-| **Parte 2 · Servicios administrados de AWS** | 📝 Planeada |
-
----
-
-# Parte 1 · Local y VM en AWS
+Corre 100 % local con Docker Compose, sin costos de nube. La versión con servicios administrados (AWS y Databricks) está en la rama [`aws`](https://github.com/JLuisAlmendarez/orders-pipeline/tree/aws).
 
 ## Arquitectura
 
@@ -188,7 +178,7 @@ El último día de la gráfica siempre está **en curso**: el día de negocio se
 
 Tests de dbt: `not_null`, `unique`, `accepted_values`, `relationships`, `source freshness` sobre bronze, y dos tests propios: `assert_positive_amount` y `assert_gold_not_empty` (falla si gold quedó vacío, para que "todo verde sin filas" no pase por éxito).
 
-GitHub Actions, en cada push a `main` y en cada pull request, con todas las actions fijadas por commit SHA:
+GitHub Actions, en cada push a `local` y `aws` y en cada pull request, con todas las actions fijadas por commit SHA:
 
 | Job | Qué revisa |
 |---|---|
@@ -219,38 +209,20 @@ Pico de memoria por servicio durante una corrida de `orders_hourly` con Metabase
 
 Los servicios Java (Kafka, Spark, Metabase) ocupan su heap completo al arrancar, así que su uso refleja su configuración más que su necesidad: su límite es *heap + memoria fuera del heap + margen*.
 
-## VM en AWS (siguiente etapa)
+## Versión en la nube
 
-El mismo `docker-compose.yml`, sin cambios, en un servidor Linux. Sigues administrando cada herramienta tú mismo, pero en una máquina real.
+La rama [`aws`](https://github.com/JLuisAlmendarez/orders-pipeline/tree/aws) lleva este mismo pipeline a servicios administrados, con la infraestructura en OpenTofu. El producer, `ingest_bronze.py` y los modelos de dbt se mantienen; cambian la infraestructura y la configuración.
 
-- [ ] Instancia EC2 con **16 GB de RAM y 4 vCPU** (el pico medido es ~10 GB; una de 8 GB no alcanza) y disco EBS para los volúmenes.
-- [ ] Acceso **solo por SSH con llave**; el security group sin puertos abiertos a internet más que el 22, y de preferencia solo para tu IP.
-- [ ] Clonar el repo, copiar el `.env` por un canal seguro (nunca por git) y `make up`.
-- [ ] Ver las interfaces con **túneles SSH** en lugar de abrir puertos: `ssh -L 8080:127.0.0.1:8080 -L 3000:127.0.0.1:3000 ubuntu@<ip>`.
-- [ ] **Apagar la instancia cuando no se use**: se cobra por hora encendida (el disco EBS se cobra aunque esté apagada).
-- [ ] Con el stack corriendo 24/7, vigilar el crecimiento del lake: el DAG `lake_maintenance` ya hace `OPTIMIZE` + `VACUUM` cada semana.
-
----
-
-# Parte 2 · Servicios administrados de AWS (plan)
-
-Cuando cada pieza esté dominada en la VM, se reemplaza una por una por su servicio administrado, para entender **qué problema resuelve cada uno** y cuánto cuesta. La lógica (el producer, `ingest_bronze.py`, los modelos de dbt y los DAGs) se mantiene; cambian la infraestructura y la configuración.
-
-| Pieza local | Candidato administrado | Qué cambia |
-|---|---|---|
-| SeaweedFS | **Amazon S3** | `s3a://lake` pasa a un bucket real, con permisos por IAM en lugar de llaves en el `.env` |
-| Metastore Derby del Thrift Server | **AWS Glue Data Catalog** | El catálogo de tablas deja de vivir en un volumen |
-| Kafka | **Amazon MSK** (o MSK Serverless) | Sin administrar brokers ni KRaft |
-| Spark standalone | **EMR Serverless** o **AWS Glue** | Sin clúster encendido todo el tiempo: se paga por job |
-| Spark Thrift Server (motor SQL de dbt y Metabase) | Por definir: **Amazon Athena** o EMR | Implica revisar el adaptador de dbt y la conexión de Metabase |
-| Airflow | **Amazon MWAA** | Sin administrar scheduler, apiserver ni Postgres de Airflow |
-| PostgreSQL | **Amazon RDS** | Respaldos y parches administrados |
-| Metabase | Metabase en **ECS/Fargate**, o **Amazon QuickSight** | |
-| Secretos del `.env` | **AWS Secrets Manager** | |
-
-Pendientes de la migración: el costo de cada servicio frente a la VM, la red (VPC, subredes privadas) y la infraestructura como código.
-
----
+| Pieza local | En la nube |
+|---|---|
+| producer en un contenedor | **AWS Lambda** |
+| Kafka | **Amazon MSK Serverless**, y **Firehose** lo entrega a S3 |
+| SeaweedFS | **Amazon S3** cifrado con KMS |
+| Spark standalone (ingesta a bronze) | **Databricks** serverless con Auto Loader |
+| Spark Thrift Server y metastore Derby | **SQL warehouse de Databricks** y **Unity Catalog** |
+| Airflow | **MWAA Serverless** |
+| Metabase | Dashboard de **Databricks SQL** |
+| Avisos a Discord | Correo del job de Databricks y **AWS Budgets** |
 
 ## Estructura del repo
 
